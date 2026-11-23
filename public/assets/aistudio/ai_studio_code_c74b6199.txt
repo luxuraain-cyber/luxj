@@ -1,0 +1,43 @@
+# LUXURAA MARKETPLACE — CONTINUE FROM PHASE 1 HANDOFF
+
+You are continuing development on **LUXURAA**, an Indian B2B2C jewellery marketplace built with React 19, TypeScript, Vite 8, Tailwind CSS 4, Express, and Supabase (PostgreSQL + Auth + Storage).
+
+## 1. FIRST: INSPECT THIS WORKSPACE BEFORE EDITING ANYTHING
+
+Check the files currently loaded in this workspace and verify:
+1. Confirm the full folder structure is intact (`src/main.tsx`, `src/App.tsx`, `src/components/*`, `src/context/AuthContext.tsx`, `src/lib/supabase.ts`, `server.ts`, `server/routes/auth.ts`, `server/middleware/auth.ts`, `server/lib/supabaseAdmin.ts`, `supabase/migrations/202611220001..202611220004`, `public/`).
+   - **Important:** Earlier, a manual upload placed some files flat in the root (`App.tsx`, `main.tsx`, `index.css`, `types.ts`, `auth.ts`, `supabaseAdmin.ts`, `inspect_existing_db.sql`, `rls_verification_tests.sql`) and caused Vercel to fail with `Failed to resolve /src/main.tsx`. If any stray flat duplicates exist in the root alongside the proper folders, identify and clean them safely after confirming the folder structure is complete.
+2. Run `npm run lint` (`tsc --noEmit`) and `npm run build` (`vite build`) to verify the build passes cleanly.
+
+## 2. CONFIRMED LUXURAA BUSINESS RULES (DO NOT CHANGE)
+
+- **Brand:** Luxuraa (Currency: **INR `₹` only** — never use `$`).
+- **Suppliers:** Manufacturers and wholesalers register as businesses, submit wholesale products, and settle privately with Luxuraa Admin. **Supplier identities and wholesale costs must remain strictly private** from customers and resellers.
+- **Resellers:** Open registration subject to Luxuraa Admin approval. Resellers get their own storefront (`luxuraa/<store-slug>` and future custom domains), choose approved products, set their own retail markup above `resellerBasePrice`, add bank details, and receive **weekly payouts every Monday** (initially manual bank transfer with UTR recorded by admin).
+- **Orders & Fulfilment:** **Prepaid only (no COD).** Luxuraa centrally accepts orders, runs quality checks, packs, and ships directly to customers.
+- **Returns:** Final sale — only **defective, damaged, or incorrect-item claims** are supported (within the configured return window).
+- **UI Preservation:** Preserve 100% of the existing Luxuraa storefront layout, blush-silk/cocoa-bronze palette, and all existing portals (`ResellerPortal`, `SupplierPortal`, `AdminPortal`, `ProductDetailModal`, `CartDrawer`, `VaultDrawer`, `TrackAndClaimModal`, `PackingSlipModal`, `SalonModal`). Do NOT add "craftsmanship" sections back or redesign the UI.
+
+## 3. SUPABASE & SECURITY RULES
+
+- **Supabase Project URL:** `https://exfclupjmrabqygkbllw.supabase.co` (Ref: `exfclupjmrabqygkbllw`)
+- **Frontend env vars:** `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`
+- **Server-only env vars:** `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `ADMIN_BOOTSTRAP_EMAIL`
+- **Critical security rules:**
+  - Never put `SUPABASE_SERVICE_ROLE_KEY` in `src/`, browser bundles, or any `VITE_*` env var.
+  - Never allow self-assignment of `admin` role in client code or DB triggers.
+  - Note: Phase 1 already includes 4 incremental SQL migrations in `supabase/migrations/` (24 tables, INR `numeric(12,2)`, RLS enabled, 5 storage buckets), `AuthContext`, `AuthModal`, `ProtectedPortalGate`, and Express backend `/api/health`, `/api/auth/me`, `/api/auth/register-intent`, `/api/auth/bootstrap-admin`. Keep existing `localStorage` fallback working when Supabase env vars are not yet set.
+
+## 4. YOUR IMMEDIATE TASKS (IN ORDER)
+
+1. **Audit & Fix Build / Deployment Readiness:**
+   - Verify `npm run lint` and `npm run build` succeed with zero errors.
+   - Check if this deployment targets **Vercel** (static Vite + `/api/*` serverless functions) or **Node/Express** (`server.ts`). If deploying to Vercel, prepare clean Vercel API route compatibility for `/api/health` and `/api/auth/*` without breaking `server.ts` local dev.
+   - Tell me clearly which Supabase SQL scripts (`inspect_existing_db.sql`, migrations `0001..0004`, `rls_verification_tests.sql`) I still need to run in Supabase SQL Editor and which env vars to set in Vercel/AI Studio.
+2. **Wait for my confirmation** that Supabase migrations & env vars are live, then implement **Phase 2: Partner Onboarding & Catalog Migration to Supabase**:
+   - Connect **Supplier registration, verification, and product submissions** (`supplier_profiles`, `supplier_documents`, `supplier_products`, `product_images`) to Supabase & Storage.
+   - Connect **Admin partner approvals & product pricing/approval** (setting admin commission, packing charge, delivery charge, stock inventory) to Supabase with `audit_logs`.
+   - Connect **Reseller registration, store slug setup, catalog selection, retail markup pricing, and bank details** (`reseller_profiles`, `reseller_stores`, `reseller_listings`) to Supabase, enforcing RLS so resellers only see/edit their own store and never see wholesale costs or supplier identities.
+   - Ensure the public storefront loads approved products from `public_catalog_view` (and active reseller stores by slug) while safely keeping non-breaking fallbacks during transition.
+
+First, inspect the workspace files and report the exact build status, folder status, and anything needed before starting Phase 2.

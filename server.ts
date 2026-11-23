@@ -9,8 +9,32 @@ import {authRouter} from './server/routes/auth.ts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+function resolveServerPort(): number {
+  const portFlagIndex = process.argv.findIndex((arg) => arg === '--port' || arg === '-p');
+  if (portFlagIndex !== -1 && process.argv[portFlagIndex + 1]) {
+    const cliPort = Number(process.argv[portFlagIndex + 1]);
+    if (Number.isInteger(cliPort) && cliPort > 0) {
+      return cliPort;
+    }
+  }
+  const inlinePortArg = process.argv.find((arg) => arg.startsWith('--port='));
+  if (inlinePortArg) {
+    const cliPort = Number(inlinePortArg.slice('--port='.length));
+    if (Number.isInteger(cliPort) && cliPort > 0) {
+      return cliPort;
+    }
+  }
+  // In development (e.g. Cloud Run preview containers where nginx uses 8080 and sets PORT=8080),
+  // always bind the dev server to port 3000 unless overridden via --port.
+  if (!IS_PROD) {
+    return 3000;
+  }
+  return Number(process.env.PORT) || 3000;
+}
+
+const PORT = resolveServerPort();
 
 async function startServer() {
   const app = express();
@@ -46,7 +70,10 @@ async function startServer() {
   if (!IS_PROD) {
     const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({
-      server: {middlewareMode: true},
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR !== 'true',
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -68,7 +95,9 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Luxuraa server listening on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'development'})`);
+    console.log(
+      `Luxuraa server listening on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'development'})`
+    );
   });
 }
 
