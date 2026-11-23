@@ -1,0 +1,233 @@
+export type JewelryCategory = 'All' | 'Necklaces' | 'Earrings' | 'Bracelets' | 'Rings';
+
+export type FinishName = '18K Champagne Gold' | '18K Rose Vermeil' | 'Platinum Rhodium';
+
+export type AppView = 'storefront' | 'reseller' | 'supplier' | 'admin';
+
+export type FulfillmentStatus = 'new' | 'accepted' | 'packed' | 'dispatched' | 'delivered';
+
+export type WithdrawalStatus = 'requested' | 'paid';
+
+export type CustomDomainStatus = 'none' | 'pending_dns' | 'verified';
+
+export type DamageClaimStatus = 'open' | 'approved_replacement' | 'rejected';
+
+export type SupplierBusinessType = 'manufacturer' | 'wholesaler';
+
+export type ProductApprovalStatus = 'approved' | 'pending' | 'rejected';
+
+export type PaymentMethod = 'card' | 'upi_bank';
+
+export interface FinishOption {
+  name: FinishName;
+  swatchHex: string;
+  priceDelta: number;
+}
+
+export interface MaterialSpec {
+  label: string;
+  value: string;
+}
+
+export interface SupplierInfo {
+  supplierId?: string;
+  businessType?: SupplierBusinessType;
+  wholesalerName: string;
+  wholesalerCity: string;
+  wholesalerContact: string;
+  rawWholesaleCost: number;
+  /** Admin's profit cut / commission added when listing */
+  adminCommission: number;
+  /** Packing box & protective wrap charge added by Admin */
+  packingCharge: number;
+  /** Insured shipping / delivery charge added by Admin */
+  deliveryCharge: number;
+  leadTimeDays: number;
+}
+
+export interface SupplierAccount {
+  id: string;
+  businessName: string;
+  businessType: SupplierBusinessType;
+  contactName: string;
+  email: string;
+  phone: string;
+  city: string;
+  gstNumber: string;
+  status: 'pending_verification' | 'active' | 'paused' | 'rejected';
+  joinedAt: string;
+  bankDetails: BankDetails;
+}
+
+export interface JewelryPiece {
+  id: string;
+  sku: string;
+  name: string;
+  category: Exclude<JewelryCategory, 'All'>;
+  subtitle: string;
+  /** Flagship retail price (also shown as suggested selling price for sellers) */
+  price: number;
+  /** Admin's all-in base price (Wholesaler Cost + Admin Cut + Packing + Delivery) */
+  resellerBasePrice: number;
+  /** Stock units ready for centralized shipping by Luxuraa */
+  stockCount: number;
+  active: boolean;
+  /** Pending when submitted by a Manufacturer/Wholesaler until Admin sets commission & approves */
+  approvalStatus?: ProductApprovalStatus;
+  submittedAt?: string;
+  image: string;
+  imageAlt: string;
+  availability: string;
+  editionNote?: string;
+  description: string;
+  finishes: FinishOption[];
+  sizes: string[];
+  sizeLabel: string;
+  specs: MaterialSpec[];
+  isHeroSpotlight?: boolean;
+  /** Confidential wholesaler & Admin cost breakdown visible only inside Owner Admin */
+  supplier: SupplierInfo;
+}
+
+export interface BoutiqueListing {
+  productId: string;
+  retailPrice: number;
+}
+
+export interface BankDetails {
+  accountHolderName: string;
+  bankName: string;
+  accountNumber: string;
+  routingOrIfsc: string;
+}
+
+export interface ResellerAccount {
+  id: string;
+  ownerName: string;
+  email: string;
+  boutiqueName: string;
+  slug: string;
+  status: 'pending_approval' | 'active' | 'paused' | 'rejected';
+  joinedAt: string;
+  bankDetails: BankDetails;
+  /** Formatted summary string for quick display */
+  payoutAccount: string;
+  /** Optional seller-owned domain (e.g., shop.ananyajewels.in) */
+  customDomain: string;
+  customDomainStatus: CustomDomainStatus;
+  storeTagline?: string;
+  whatsappNumber?: string;
+  listings: BoutiqueListing[];
+}
+
+export interface DamageClaim {
+  id: string;
+  claimNumber: string;
+  orderId: string;
+  orderNumber: string;
+  customerName: string;
+  phone: string;
+  resellerBoutiqueName: string | null;
+  reason: string;
+  notes: string;
+  proofImageDataUrl?: string;
+  submittedAt: string;
+  status: DamageClaimStatus;
+  adminNote?: string;
+  resolvedAt?: string;
+}
+
+export interface WithdrawalRequest {
+  id: string;
+  reference: string;
+  resellerId: string;
+  boutiqueName: string;
+  ownerName: string;
+  bankDetails: BankDetails;
+  payoutAccount: string;
+  amount: number;
+  requestedAt: string;
+  status: WithdrawalStatus;
+  settledAt?: string;
+  settlementRef?: string;
+}
+
+export interface SupplierSettlement {
+  id: string;
+  reference: string;
+  supplierId: string;
+  businessName: string;
+  amount: number;
+  settledAt: string;
+  settlementRef: string;
+}
+
+export interface PlatformSettings {
+  primaryDomain: string;
+  standardShippingFee: number;
+  freeShippingThreshold: number;
+  weeklyPayoutDay: string;
+  damagedReturnWindowHours: number;
+}
+
+export interface CartItem {
+  key: string;
+  piece: JewelryPiece;
+  finish: FinishName;
+  size: string;
+  quantity: number;
+  unitPrice: number;
+  engravingNote?: string;
+}
+
+export interface OrderItemSnapshot {
+  productId: string;
+  sku: string;
+  name: string;
+  image: string;
+  finish: FinishName;
+  size: string;
+  quantity: number;
+  unitRetailPrice: number;
+  unitResellerBasePrice: number;
+  unitRawWholesaleCost: number;
+  unitAdminCommission: number;
+  unitPackingCharge: number;
+  unitDeliveryCharge: number;
+  supplierId?: string;
+  supplierName?: string;
+  engravingNote?: string;
+}
+
+export interface PlatformOrder {
+  id: string;
+  orderNumber: string;
+  placedAt: string;
+  source: 'flagship' | 'boutique' | 'manual_reseller';
+  resellerId: string | null;
+  resellerBoutiqueName: string | null;
+  customerName: string;
+  email: string;
+  phone: string;
+  address: string;
+  postalCode: string;
+  paymentMethod: PaymentMethod;
+  giftWrap: boolean;
+  items: OrderItemSnapshot[];
+  /** Central prepaid billing split (money collected into Admin's account) */
+  rawWholesaleTotal: number;
+  adminCommissionTotal: number;
+  packingTotal: number;
+  deliveryTotal: number;
+  resellerBaseTotal: number;
+  retailSubtotal: number;
+  ownerMarkupProfit: number;
+  sellerEarnings: number;
+  shippingFee: number;
+  grandTotal: number;
+  /** Centralized workflow: new -> accepted -> packed -> dispatched -> delivered */
+  fulfillmentStatus: FulfillmentStatus;
+  courierName: string;
+  trackingNumber: string;
+  updatedAt: string;
+}

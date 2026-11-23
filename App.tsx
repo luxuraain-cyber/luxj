@@ -1,0 +1,1860 @@
+import {useEffect, useMemo, useState} from 'react';
+import {ArrowRight, Heart, Search, X} from 'lucide-react';
+import {
+  BRAND_LOGO,
+  BRAND_NAME,
+  BRAND_TAGLINE,
+  DEFAULT_PLATFORM_SETTINGS,
+  HERO_IMAGE,
+  INITIAL_CATALOG_PIECES,
+  INITIAL_DAMAGE_CLAIMS,
+  INITIAL_ORDERS,
+  INITIAL_RESELLERS,
+  INITIAL_SUPPLIERS,
+  INITIAL_SUPPLIER_SETTLEMENTS,
+  INITIAL_WITHDRAWALS,
+} from './data/catalog';
+import type {
+  AppView,
+  BankDetails,
+  CartItem,
+  DamageClaim,
+  DamageClaimStatus,
+  FinishName,
+  FulfillmentStatus,
+  JewelryCategory,
+  JewelryPiece,
+  OrderItemSnapshot,
+  PaymentMethod,
+  PlatformOrder,
+  PlatformSettings,
+  ResellerAccount,
+  SupplierAccount,
+  SupplierBusinessType,
+  SupplierSettlement,
+  WithdrawalRequest,
+} from './types';
+import {calculateUnitSellerMargin, formatCurrency} from './utils/finance';
+import {Header} from './components/Header';
+import {ResilientImage} from './components/ResilientImage';
+import {ProductDetailModal} from './components/ProductDetailModal';
+import {CartDrawer} from './components/CartDrawer';
+import {VaultDrawer} from './components/VaultDrawer';
+import {SalonModal} from './components/SalonModal';
+import {ResellerPortal} from './components/ResellerPortal';
+import {SupplierPortal} from './components/SupplierPortal';
+import {AdminPortal} from './components/AdminPortal';
+import {TrackAndClaimModal} from './components/TrackAndClaimModal';
+import {AuthModal} from './components/AuthModal';
+import {ProtectedPortalGate} from './components/ProtectedPortalGate';
+import {useAuth} from './context/AuthContext';
+
+const STORAGE_KEY = 'luxuraa_jewellery_platform_inr_v9';
+const CATEGORIES: JewelryCategory[] = ['All', 'Necklaces', 'Earrings', 'Bracelets', 'Rings'];
+
+type SortOption = 'featured' | 'price-asc' | 'price-desc';
+
+interface PersistedPlatformState {
+  products: JewelryPiece[];
+  resellers: ResellerAccount[];
+  suppliers: SupplierAccount[];
+  orders: PlatformOrder[];
+  withdrawals: WithdrawalRequest[];
+  supplierSettlements: SupplierSettlement[];
+  damageClaims: DamageClaim[];
+  settings: PlatformSettings;
+}
+
+function formatBankSummary(bank: BankDetails): string {
+  const digits = bank.accountNumber.replace(/\s+/g, '');
+  const tail = digits.slice(-4) || digits;
+  return `${bank.bankName} •••• ${tail} (${bank.accountHolderName})`;
+}
+
+function normalizeDomain(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .replace(/\/.*$/, '')
+    .replace(/[^a-z0-9.-]/g, '');
+}
+
+function detectInitialBoutiqueSlug(resellers: ResellerAccount[]): string | null {
+  const hostname = window.location.hostname.toLowerCase().replace(/^www\./, '');
+  const domainMatch = resellers.find(
+    (r) =>
+      r.status === 'active' &&
+      r.customDomain &&
+      r.customDomain.toLowerCase() === hostname
+  );
+  if (domainMatch) return domainMatch.slug;
+
+  const cleanPath = window.location.pathname
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/^store\//, '');
+  if (
+    cleanPath &&
+    !cleanPath.includes('/') &&
+    !['index.html', 'assets', 'src'].includes(cleanPath)
+  ) {
+    return cleanPath;
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  return params.get('boutique');
+}
+
+function loadInitialState(): PersistedPlatformState {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      return {
+        products: INITIAL_CATALOG_PIECES,
+        resellers: INITIAL_RESELLERS,
+        suppliers: INITIAL_SUPPLIERS,
+        orders: INITIAL_ORDERS,
+        withdrawals: INITIAL_WITHDRAWALS,
+        supplierSettlements: INITIAL_SUPPLIER_SETTLEMENTS,
+        damageClaims: INITIAL_DAMAGE_CLAIMS,
+        settings: DEFAULT_PLATFORM_SETTINGS,
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<PersistedPlatformState>;
+    return {
+      products:
+        Array.isArray(parsed.products) && parsed.products.length > 0
+          ? parsed.products
+          : INITIAL_CATALOG_PIECES,
+      resellers:
+        Array.isArray(parsed.resellers) && parsed.resellers.length > 0
+          ? parsed.resellers.map((r) => ({
+              ...r,
+              customDomain: r.customDomain ?? '',
+              customDomainStatus: r.customDomainStatus ?? 'none',
+            }))
+          : INITIAL_RESELLERS,
+      suppliers:
+        Array.isArray(parsed.suppliers) && parsed.suppliers.length > 0
+          ? parsed.suppliers
+          : INITIAL_SUPPLIERS,
+      orders: Array.isArray(parsed.orders) ? parsed.orders : INITIAL_ORDERS,
+      withdrawals: Array.isArray(parsed.withdrawals)
+        ? parsed.withdrawals
+        : INITIAL_WITHDRAWALS,
+      supplierSettlements: Array.isArray(parsed.supplierSettlements)
+        ? parsed.supplierSettlements
+        : INITIAL_SUPPLIER_SETTLEMENTS,
+      damageClaims: Array.isArray(parsed.damageClaims)
+        ? parsed.damageClaims
+        : INITIAL_DAMAGE_CLAIMS,
+      settings: {
+        ...DEFAULT_PLATFORM_SETTINGS,
+        ...(parsed.settings ?? {}),
+      },
+    };
+  } catch {
+    return {
+      products: INITIAL_CATALOG_PIECES,
+      resellers: INITIAL_RESELLERS,
+      suppliers: INITIAL_SUPPLIERS,
+      orders: INITIAL_ORDERS,
+      withdrawals: INITIAL_WITHDRAWALS,
+      supplierSettlements: INITIAL_SUPPLIER_SETTLEMENTS,
+      damageClaims: INITIAL_DAMAGE_CLAIMS,
+      settings: DEFAULT_PLATFORM_SETTINGS,
+    };
+  }
+}
+
+export default function App() {
+  const [initial] = useState<PersistedPlatformState>(() => loadInitialState());
+  const [products, setProducts] = useState<JewelryPiece[]>(initial.products);
+  const [resellers, setResellers] = useState<ResellerAccount[]>(initial.resellers);
+  const [suppliers, setSuppliers] = useState<SupplierAccount[]>(initial.suppliers);
+  const [orders, setOrders] = useState<PlatformOrder[]>(initial.orders);
+  const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>(initial.withdrawals);
+  const [supplierSettlements, setSupplierSettlements] = useState<SupplierSettlement[]>(
+    initial.supplierSettlements
+  );
+  const [damageClaims, setDamageClaims] = useState<DamageClaim[]>(initial.damageClaims);
+  const [settings, setSettings] = useState<PlatformSettings>(initial.settings);
+
+  const [activeView, setActiveView] = useState<AppView>('storefront');
+  const [activeResellerId, setActiveResellerId] = useState<string>(
+    initial.resellers[0]?.id ?? 'res-ananya'
+  );
+  const [activeSupplierId, setActiveSupplierId] = useState<string>(
+    initial.suppliers[0]?.id ?? 'sup-aurelia'
+  );
+  const [activeBoutiqueSlug, setActiveBoutiqueSlug] = useState<string | null>(() =>
+    detectInitialBoutiqueSlug(initial.resellers)
+  );
+
+  const [selectedCategory, setSelectedCategory] = useState<JewelryCategory>('All');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState<SortOption>('featured');
+
+  const [activePiece, setActivePiece] = useState<JewelryPiece | null>(null);
+  const [cartItems, setCartItems] = useState<CartItem[]>([]);
+  const [savedIds, setSavedIds] = useState<string[]>([]);
+
+  const [isCartOpen, setIsCartOpen] = useState(false);
+  const [isVaultOpen, setIsVaultOpen] = useState(false);
+  const [isTrackModalOpen, setIsTrackModalOpen] = useState(false);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [salonModalMode, setSalonModalMode] = useState<'consultation' | 'care' | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const {user, profile, isPasswordRecovery} = useAuth();
+
+  useEffect(() => {
+    if (isPasswordRecovery) {
+      setIsAuthModalOpen(true);
+    }
+  }, [isPasswordRecovery]);
+
+  const headerAuthLabel = useMemo(() => {
+    if (!user) return 'Sign In';
+    const first = profile?.full_name?.trim().split(/\s+/)[0];
+    return first || user.email?.split('@')[0] || 'Account';
+  }, [profile, user]);
+
+  useEffect(() => {
+    try {
+      const payload: PersistedPlatformState = {
+        products,
+        resellers,
+        suppliers,
+        orders,
+        withdrawals,
+        supplierSettlements,
+        damageClaims,
+        settings,
+      };
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [
+    products,
+    resellers,
+    suppliers,
+    orders,
+    withdrawals,
+    supplierSettlements,
+    damageClaims,
+    settings,
+  ]);
+
+  const showToast = (message: string) => {
+    setToastMessage(message);
+    window.setTimeout(() => {
+      setToastMessage((current) => (current === message ? null : current));
+    }, 3400);
+  };
+
+  const activeBoutique = useMemo(() => {
+    if (!activeBoutiqueSlug) return null;
+    return (
+      resellers.find(
+        (r) => r.slug === activeBoutiqueSlug && r.status === 'active'
+      ) ?? null
+    );
+  }, [activeBoutiqueSlug, resellers]);
+
+  const storefrontPieces = useMemo(() => {
+    const activeCatalog = products.filter(
+      (p) => p.active && p.approvalStatus !== 'pending' && p.approvalStatus !== 'rejected'
+    );
+    if (!activeBoutique) {
+      return activeCatalog.filter((p) => !p.isHeroSpotlight);
+    }
+    const listingMap = new Map(
+      activeBoutique.listings.map((l) => [l.productId, l.retailPrice])
+    );
+    return activeCatalog
+      .filter((p) => listingMap.has(p.id))
+      .map((p) => ({
+        ...p,
+        price: listingMap.get(p.id) ?? p.price,
+      }));
+  }, [products, activeBoutique]);
+
+  const heroSpotlightPiece = useMemo(() => {
+    const baseHero =
+      products.find((p) => p.isHeroSpotlight) ?? products[0] ?? INITIAL_CATALOG_PIECES[0];
+    if (!activeBoutique) return baseHero;
+    const override = activeBoutique.listings.find((l) => l.productId === baseHero.id);
+    return override ? {...baseHero, price: override.retailPrice} : baseHero;
+  }, [products, activeBoutique]);
+
+  const totalBagCount = useMemo(
+    () => cartItems.reduce((sum, item) => sum + item.quantity, 0),
+    [cartItems]
+  );
+
+  const savedPieces = useMemo(
+    () => products.filter((piece) => savedIds.includes(piece.id)),
+    [products, savedIds]
+  );
+
+  const filteredPieces = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    const list = storefrontPieces.filter((piece) => {
+      const matchesCategory =
+        selectedCategory === 'All' || piece.category === selectedCategory;
+      if (!matchesCategory) return false;
+      if (!query) return true;
+      return (
+        piece.name.toLowerCase().includes(query) ||
+        piece.subtitle.toLowerCase().includes(query) ||
+        piece.category.toLowerCase().includes(query) ||
+        piece.description.toLowerCase().includes(query)
+      );
+    });
+
+    if (sortBy === 'price-asc') {
+      return [...list].sort((a, b) => a.price - b.price);
+    }
+    if (sortBy === 'price-desc') {
+      return [...list].sort((a, b) => b.price - a.price);
+    }
+    return list;
+  }, [storefrontPieces, selectedCategory, searchQuery, sortBy]);
+
+  const updateBoutiqueUrl = (slug: string | null) => {
+    setActiveBoutiqueSlug(slug);
+    const nextPath = slug ? `/${slug}` : '/';
+    window.history.replaceState({}, '', nextPath);
+  };
+
+  const handleNavigateSection = (sectionId: string) => {
+    if (sectionId === 'top') {
+      window.scrollTo({top: 0, behavior: 'smooth'});
+      return;
+    }
+    const el = document.getElementById(sectionId);
+    if (el) {
+      el.scrollIntoView({behavior: 'smooth', block: 'start'});
+    }
+  };
+
+  const handleAddToCart = (
+    piece: JewelryPiece,
+    finish: FinishName,
+    size: string,
+    unitPrice: number,
+    engravingNote?: string
+  ) => {
+    const key = `${piece.id}__${finish}__${size}__${engravingNote ?? ''}`;
+    setCartItems((prev) => {
+      const existing = prev.find((item) => item.key === key);
+      if (existing) {
+        return prev.map((item) =>
+          item.key === key ? {...item, quantity: item.quantity + 1} : item
+        );
+      }
+      return [
+        ...prev,
+        {
+          key,
+          piece,
+          finish,
+          size,
+          quantity: 1,
+          unitPrice,
+          engravingNote,
+        },
+      ];
+    });
+    showToast(`Added ${piece.name} to Shopping Bag`);
+  };
+
+  const handleQuickAdd = (piece: JewelryPiece) => {
+    const defaultFinish = piece.finishes[0];
+    const defaultSize = piece.sizes[0];
+    handleAddToCart(
+      piece,
+      defaultFinish.name,
+      defaultSize,
+      piece.price + defaultFinish.priceDelta
+    );
+  };
+
+  const handleUpdateQuantity = (key: string, delta: number) => {
+    setCartItems((prev) =>
+      prev
+        .map((item) =>
+          item.key === key ? {...item, quantity: item.quantity + delta} : item
+        )
+        .filter((item) => item.quantity > 0)
+    );
+  };
+
+  const handleRemoveCartItem = (key: string) => {
+    setCartItems((prev) => prev.filter((item) => item.key !== key));
+  };
+
+  const handleToggleSave = (pieceId: string) => {
+    const piece = products.find((p) => p.id === pieceId);
+    setSavedIds((prev) => {
+      const exists = prev.includes(pieceId);
+      if (exists) {
+        if (piece) showToast(`Removed ${piece.name} from Private Vault`);
+        return prev.filter((id) => id !== pieceId);
+      }
+      if (piece) showToast(`Saved ${piece.name} to Private Vault`);
+      return [...prev, pieceId];
+    });
+  };
+
+  // Central Prepaid Checkout -> lands immediately in Admin's Accept queue AND Seller's dashboard
+  const handleCompleteCartOrder = (payload: {
+    customerName: string;
+    email: string;
+    phone: string;
+    address: string;
+    postalCode: string;
+    paymentMethod: PaymentMethod;
+    giftWrap: boolean;
+  }): PlatformOrder => {
+    const snapshots: OrderItemSnapshot[] = cartItems.map((item) => ({
+      productId: item.piece.id,
+      sku: item.piece.sku,
+      name: item.piece.name,
+      image: item.piece.image,
+      finish: item.finish,
+      size: item.size,
+      quantity: item.quantity,
+      unitRetailPrice: item.unitPrice,
+      unitResellerBasePrice: item.piece.resellerBasePrice,
+      unitRawWholesaleCost: item.piece.supplier.rawWholesaleCost,
+      unitAdminCommission: item.piece.supplier.adminCommission,
+      unitPackingCharge: item.piece.supplier.packingCharge,
+      unitDeliveryCharge: item.piece.supplier.deliveryCharge,
+      supplierId: item.piece.supplier.supplierId,
+      supplierName: item.piece.supplier.wholesalerName,
+      engravingNote: item.engravingNote,
+    }));
+
+    const retailSubtotal = snapshots.reduce(
+      (sum, i) => sum + i.unitRetailPrice * i.quantity,
+      0
+    );
+    const resellerBaseTotal = snapshots.reduce(
+      (sum, i) => sum + i.unitResellerBasePrice * i.quantity,
+      0
+    );
+    const rawWholesaleTotal = snapshots.reduce(
+      (sum, i) => sum + i.unitRawWholesaleCost * i.quantity,
+      0
+    );
+    const adminCommissionTotal = snapshots.reduce(
+      (sum, i) => sum + i.unitAdminCommission * i.quantity,
+      0
+    );
+    const packingTotal = snapshots.reduce(
+      (sum, i) => sum + i.unitPackingCharge * i.quantity,
+      0
+    );
+    const deliveryTotal = snapshots.reduce(
+      (sum, i) => sum + i.unitDeliveryCharge * i.quantity,
+      0
+    );
+    const shippingFee =
+      settings.standardShippingFee > 0 && retailSubtotal < settings.freeShippingThreshold
+        ? settings.standardShippingFee
+        : 0;
+    const grandTotal = retailSubtotal + shippingFee;
+
+    let sellerEarnings = 0;
+    let ownerMarkupProfit = adminCommissionTotal;
+
+    if (activeBoutique) {
+      sellerEarnings = snapshots.reduce((sum, i) => {
+        const calc = calculateUnitSellerMargin(i.unitRetailPrice, i.unitResellerBasePrice);
+        return sum + calc.sellerProfit * i.quantity;
+      }, 0);
+      sellerEarnings = Math.round(sellerEarnings * 100) / 100;
+    } else {
+      ownerMarkupProfit = retailSubtotal - rawWholesaleTotal - packingTotal - deliveryTotal;
+    }
+
+    const nowDate = new Date().toLocaleDateString('en-US', {
+      month: 'short',
+      day: '2-digit',
+      year: 'numeric',
+    });
+
+    const newOrder: PlatformOrder = {
+      id: `ord-${Date.now()}`,
+      orderNumber: `LX-${Math.floor(5000 + Math.random() * 4900)}`,
+      placedAt: nowDate,
+      source: activeBoutique ? 'boutique' : 'flagship',
+      resellerId: activeBoutique ? activeBoutique.id : null,
+      resellerBoutiqueName: activeBoutique ? activeBoutique.boutiqueName : null,
+      customerName: payload.customerName,
+      email: payload.email,
+      phone: payload.phone,
+      address: payload.address,
+      postalCode: payload.postalCode,
+      paymentMethod: payload.paymentMethod,
+      giftWrap: payload.giftWrap,
+      items: snapshots,
+      rawWholesaleTotal,
+      adminCommissionTotal: activeBoutique ? adminCommissionTotal : ownerMarkupProfit,
+      packingTotal,
+      deliveryTotal,
+      resellerBaseTotal,
+      retailSubtotal,
+      ownerMarkupProfit,
+      sellerEarnings,
+      shippingFee,
+      grandTotal,
+      fulfillmentStatus: 'new',
+      courierName: '',
+      trackingNumber: '',
+      updatedAt: nowDate,
+    };
+
+    setProducts((prev) =>
+      prev.map((prod) => {
+        const soldQty = snapshots
+          .filter((s) => s.productId === prod.id)
+          .reduce((sum, s) => sum + s.quantity, 0);
+        if (soldQty === 0) return prod;
+        return {...prod, stockCount: Math.max(0, prod.stockCount - soldQty)};
+      })
+    );
+
+    setOrders((prev) => [newOrder, ...prev]);
+    setCartItems([]);
+    return newOrder;
+  };
+
+  // Manual Prepaid Order submitted from Reseller Dashboard
+  const handlePlaceManualResellerOrder = (payload: {
+    reseller: ResellerAccount;
+    piece: JewelryPiece;
+    finish: FinishName;
+    size: string;
+    quantity: number;
+    unitRetailPrice: number;
+    customerName: string;
+    email: string;
+    phone: string;
+    address: string;
+    postalCode: string;
+    paymentMethod: PaymentMethod;
+  }): PlatformOrder => {
+    const unitMargin = calculateUnitSellerMargin(
+      payload.unitRetailPrice,
+      payload.piece.resellerBasePrice
+    );
+    const retailSubtotal = payload.unitRetailPrice * payload.quantity;
+    const resellerBaseTotal = payload.piece.resellerBasePrice * payload.quantity;
+    const rawWholesaleTotal = payload.piece.supplier.rawWholesaleCost * payload.quantity;
+    const adminCommissionTotal = payload.piece.supplier.adminCommission * payload.quantity;
+    const packingTotal = payload.piece.supplier.packingCharge * payload.quantity;
+    const deliveryTotal = payload.piece.supplier.deliveryCharge * payload.quantity;
+    const sellerEarnings = Math.round(unitMargin.sellerProfit * payload.quantity * 100) / 100;
+
+    const nowDate = new Date().toLocaleDateString('en-US', {
+      month: 'short',
+      day: '2-digit',
+      year: 'numeric',
+    });
+
+    const newOrder: PlatformOrder = {
+      id: `ord-${Date.now()}`,
+      orderNumber: `LX-${Math.floor(5000 + Math.random() * 4900)}`,
+      placedAt: nowDate,
+      source: 'manual_reseller',
+      resellerId: payload.reseller.id,
+      resellerBoutiqueName: payload.reseller.boutiqueName,
+      customerName: payload.customerName,
+      email: payload.email,
+      phone: payload.phone,
+      address: payload.address,
+      postalCode: payload.postalCode,
+      paymentMethod: payload.paymentMethod,
+      giftWrap: true,
+      items: [
+        {
+          productId: payload.piece.id,
+          sku: payload.piece.sku,
+          name: payload.piece.name,
+          image: payload.piece.image,
+          finish: payload.finish,
+          size: payload.size,
+          quantity: payload.quantity,
+          unitRetailPrice: payload.unitRetailPrice,
+          unitResellerBasePrice: payload.piece.resellerBasePrice,
+          unitRawWholesaleCost: payload.piece.supplier.rawWholesaleCost,
+          unitAdminCommission: payload.piece.supplier.adminCommission,
+          unitPackingCharge: payload.piece.supplier.packingCharge,
+          unitDeliveryCharge: payload.piece.supplier.deliveryCharge,
+          supplierId: payload.piece.supplier.supplierId,
+          supplierName: payload.piece.supplier.wholesalerName,
+        },
+      ],
+      rawWholesaleTotal,
+      adminCommissionTotal,
+      packingTotal,
+      deliveryTotal,
+      resellerBaseTotal,
+      retailSubtotal,
+      ownerMarkupProfit: adminCommissionTotal,
+      sellerEarnings,
+      shippingFee: 0,
+      grandTotal: retailSubtotal,
+      fulfillmentStatus: 'new',
+      courierName: '',
+      trackingNumber: '',
+      updatedAt: nowDate,
+    };
+
+    setProducts((prev) =>
+      prev.map((prod) =>
+        prod.id === payload.piece.id
+          ? {...prod, stockCount: Math.max(0, prod.stockCount - payload.quantity)}
+          : prod
+      )
+    );
+    setOrders((prev) => [newOrder, ...prev]);
+    showToast(`Order #${newOrder.orderNumber} sent to ${BRAND_NAME} Admin for acceptance`);
+    return newOrder;
+  };
+
+  // Reseller handlers
+  const handleRegisterReseller = (payload: {
+    ownerName: string;
+    email: string;
+    boutiqueName: string;
+    slug: string;
+    bankDetails: BankDetails;
+    customDomain?: string;
+  }) => {
+    const cleanedDomain = payload.customDomain ? normalizeDomain(payload.customDomain) : '';
+    const newAccount: ResellerAccount = {
+      id: `res-${Date.now()}`,
+      ownerName: payload.ownerName,
+      email: payload.email,
+      boutiqueName: payload.boutiqueName,
+      slug: payload.slug,
+      status: 'pending_approval',
+      joinedAt: new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: '2-digit',
+        year: 'numeric',
+      }),
+      bankDetails: payload.bankDetails,
+      payoutAccount: formatBankSummary(payload.bankDetails),
+      customDomain: cleanedDomain,
+      customDomainStatus: cleanedDomain ? 'pending_dns' : 'none',
+      listings: [],
+    };
+    setResellers((prev) => [newAccount, ...prev]);
+    setActiveResellerId(newAccount.id);
+    showToast(
+      `Seller sign-up submitted for ${newAccount.boutiqueName}! Awaiting ${BRAND_NAME} Admin approval.`
+    );
+  };
+
+  const handleUpdateBankDetails = (resellerId: string, bankDetails: BankDetails) => {
+    const summary = formatBankSummary(bankDetails);
+    setResellers((prev) =>
+      prev.map((r) =>
+        r.id === resellerId ? {...r, bankDetails, payoutAccount: summary} : r
+      )
+    );
+    showToast('Bank account details updated for Monday transfers');
+  };
+
+  const handleUpdateStoreName = (resellerId: string, boutiqueName: string, slug: string) => {
+    setResellers((prev) =>
+      prev.map((r) => (r.id === resellerId ? {...r, boutiqueName, slug} : r))
+    );
+    showToast(`Store link updated to ${settings.primaryDomain}/${slug}`);
+  };
+
+  const handleUpdateStoreProfile = (
+    resellerId: string,
+    storeTagline: string,
+    whatsappNumber: string
+  ) => {
+    setResellers((prev) =>
+      prev.map((r) =>
+        r.id === resellerId ? {...r, storeTagline, whatsappNumber} : r
+      )
+    );
+    showToast('Store tagline and WhatsApp support number saved');
+  };
+
+  const handleUpdateResellerDomain = (resellerId: string, rawDomain: string) => {
+    const cleaned = normalizeDomain(rawDomain);
+    setResellers((prev) =>
+      prev.map((r) =>
+        r.id === resellerId
+          ? {
+              ...r,
+              customDomain: cleaned,
+              customDomainStatus: cleaned ? 'pending_dns' : 'none',
+            }
+          : r
+      )
+    );
+    showToast(
+      cleaned
+        ? `Custom domain ${cleaned} saved — add the CNAME record and verify DNS`
+        : 'Custom domain removed — using your free Luxuraa store link'
+    );
+  };
+
+  const handleVerifyResellerDomain = (resellerId: string) => {
+    setResellers((prev) =>
+      prev.map((r) =>
+        r.id === resellerId && r.customDomain
+          ? {...r, customDomainStatus: 'verified'}
+          : r
+      )
+    );
+    showToast('Custom domain DNS verified and active');
+  };
+
+  const handleToggleResellerListing = (
+    resellerId: string,
+    productId: string,
+    retailPrice: number
+  ) => {
+    setResellers((prev) =>
+      prev.map((r) => {
+        if (r.id !== resellerId) return r;
+        const exists = r.listings.some((l) => l.productId === productId);
+        if (exists) {
+          return {...r, listings: r.listings.filter((l) => l.productId !== productId)};
+        }
+        return {...r, listings: [...r.listings, {productId, retailPrice}]};
+      })
+    );
+  };
+
+  const handleUpdateResellerListingPrice = (
+    resellerId: string,
+    productId: string,
+    retailPrice: number
+  ) => {
+    setResellers((prev) =>
+      prev.map((r) => {
+        if (r.id !== resellerId) return r;
+        const exists = r.listings.some((l) => l.productId === productId);
+        if (!exists) {
+          return {...r, listings: [...r.listings, {productId, retailPrice}]};
+        }
+        return {
+          ...r,
+          listings: r.listings.map((l) =>
+            l.productId === productId ? {...l, retailPrice} : l
+          ),
+        };
+      })
+    );
+  };
+
+  const handleRequestWithdrawal = (reseller: ResellerAccount, amount: number) => {
+    const newReq: WithdrawalRequest = {
+      id: `wd-${Date.now()}`,
+      reference: `WD-${Math.floor(4700 + Math.random() * 5000)}`,
+      resellerId: reseller.id,
+      boutiqueName: reseller.boutiqueName,
+      ownerName: reseller.ownerName,
+      bankDetails: reseller.bankDetails,
+      payoutAccount: reseller.payoutAccount,
+      amount: Math.round(amount * 100) / 100,
+      requestedAt: new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: '2-digit',
+        year: 'numeric',
+      }),
+      status: 'requested',
+    };
+    setWithdrawals((prev) => [newReq, ...prev]);
+    showToast(`Withdrawal ${newReq.reference} queued for ${settings.weeklyPayoutDay}`);
+  };
+
+  // Owner Admin handlers
+  const handleAddWholesaleProduct = (product: JewelryPiece) => {
+    setProducts((prev) => [product, ...prev]);
+    showToast(`Listed ${product.name} (All-in Base: ${formatCurrency(product.resellerBasePrice)})`);
+  };
+
+  const handleUpdateProductPricing = (
+    productId: string,
+    pricing: {
+      rawWholesaleCost: number;
+      adminCommission: number;
+      packingCharge: number;
+      deliveryCharge: number;
+    }
+  ) => {
+    const newBase =
+      pricing.rawWholesaleCost +
+      pricing.adminCommission +
+      pricing.packingCharge +
+      pricing.deliveryCharge;
+    setProducts((prev) =>
+      prev.map((p) =>
+        p.id === productId
+          ? {
+              ...p,
+              resellerBasePrice: newBase,
+              supplier: {
+                ...p.supplier,
+                rawWholesaleCost: pricing.rawWholesaleCost,
+                adminCommission: pricing.adminCommission,
+                packingCharge: pricing.packingCharge,
+                deliveryCharge: pricing.deliveryCharge,
+              },
+            }
+          : p
+      )
+    );
+    showToast(`Updated cost breakdown — New Base Price: ${formatCurrency(newBase)}`);
+  };
+
+  const handleAdjustStock = (productId: string, delta: number) => {
+    setProducts((prev) =>
+      prev.map((p) =>
+        p.id === productId ? {...p, stockCount: Math.max(0, p.stockCount + delta)} : p
+      )
+    );
+  };
+
+  const handleToggleProductActive = (productId: string) => {
+    setProducts((prev) =>
+      prev.map((p) => (p.id === productId ? {...p, active: !p.active} : p))
+    );
+  };
+
+  const handleUpdateShipment = (
+    orderId: string,
+    status: FulfillmentStatus,
+    courierName?: string,
+    trackingNumber?: string
+  ) => {
+    const today = new Date().toLocaleDateString('en-US', {
+      month: 'short',
+      day: '2-digit',
+      year: 'numeric',
+    });
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              fulfillmentStatus: status,
+              courierName: courierName ?? o.courierName,
+              trackingNumber: trackingNumber ?? o.trackingNumber,
+              updatedAt: today,
+            }
+          : o
+      )
+    );
+    const toastLabels: Record<FulfillmentStatus, string> = {
+      new: 'Order queued',
+      accepted: 'Order accepted — ready to pack in blush box',
+      packed: 'Order marked Packed — ready for dispatch',
+      dispatched: 'Order shipped — tracking shared with reseller',
+      delivered: 'Order Delivered — reseller commission unlocked for Monday payout',
+    };
+    showToast(toastLabels[status]);
+  };
+
+  const handleSettleWithdrawal = (withdrawalId: string, settlementRef: string) => {
+    const today = new Date().toLocaleDateString('en-US', {
+      month: 'short',
+      day: '2-digit',
+      year: 'numeric',
+    });
+    setWithdrawals((prev) =>
+      prev.map((w) =>
+        w.id === withdrawalId
+          ? {
+              ...w,
+              status: 'paid',
+              settledAt: today,
+              settlementRef: settlementRef || `MON-UTR-${Date.now().toString().slice(-4)}`,
+            }
+          : w
+      )
+    );
+    showToast('Commission transfer marked Paid to seller bank');
+  };
+
+  const handleApproveReseller = (resellerId: string) => {
+    setResellers((prev) =>
+      prev.map((r) => (r.id === resellerId ? {...r, status: 'active'} : r))
+    );
+    showToast('Seller sign-up accepted — store link & product catalog unlocked');
+  };
+
+  const handleRejectReseller = (resellerId: string) => {
+    setResellers((prev) =>
+      prev.map((r) => (r.id === resellerId ? {...r, status: 'rejected'} : r))
+    );
+    showToast('Seller sign-up declined');
+  };
+
+  const handleToggleResellerStatus = (resellerId: string) => {
+    setResellers((prev) =>
+      prev.map((r) =>
+        r.id === resellerId
+          ? {...r, status: r.status === 'active' ? 'paused' : 'active'}
+          : r
+      )
+    );
+  };
+
+  const handleSubmitDamageClaim = (payload: {
+    order: PlatformOrder;
+    reason: string;
+    notes: string;
+    proofImageDataUrl?: string;
+  }): DamageClaim => {
+    const today = new Date().toLocaleDateString('en-US', {
+      month: 'short',
+      day: '2-digit',
+      year: 'numeric',
+    });
+    const created: DamageClaim = {
+      id: `clm-${Date.now()}`,
+      claimNumber: `CLM-${Math.floor(310 + Math.random() * 680)}`,
+      orderId: payload.order.id,
+      orderNumber: payload.order.orderNumber,
+      customerName: payload.order.customerName,
+      phone: payload.order.phone,
+      resellerBoutiqueName: payload.order.resellerBoutiqueName,
+      submittedAt: today,
+      reason: payload.reason,
+      notes: payload.notes,
+      proofImageDataUrl: payload.proofImageDataUrl,
+      status: 'open',
+    };
+    setDamageClaims((prev) => [created, ...prev]);
+    showToast(`Damage Claim ${created.claimNumber} submitted to ${BRAND_NAME} Admin`);
+    return created;
+  };
+
+  const handleResolveDamageClaim = (
+    claimId: string,
+    status: Exclude<DamageClaimStatus, 'open'>,
+    adminNote: string
+  ) => {
+    const today = new Date().toLocaleDateString('en-US', {
+      month: 'short',
+      day: '2-digit',
+      year: 'numeric',
+    });
+    setDamageClaims((prev) =>
+      prev.map((c) =>
+        c.id === claimId ? {...c, status, adminNote, resolvedAt: today} : c
+      )
+    );
+    showToast(
+      status === 'approved_replacement'
+        ? 'Free replacement approved for damaged item'
+        : 'Damage claim marked declined'
+    );
+  };
+
+  // Manufacturer & Wholesaler (Supplier) handlers
+  const handleRegisterSupplier = (payload: {
+    businessName: string;
+    businessType: SupplierBusinessType;
+    contactName: string;
+    email: string;
+    phone: string;
+    city: string;
+    gstNumber: string;
+    bankDetails: BankDetails;
+  }) => {
+    const created: SupplierAccount = {
+      id: `sup-${Date.now()}`,
+      businessName: payload.businessName,
+      businessType: payload.businessType,
+      contactName: payload.contactName,
+      email: payload.email,
+      phone: payload.phone,
+      city: payload.city,
+      gstNumber: payload.gstNumber,
+      status: 'pending_verification',
+      joinedAt: new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: '2-digit',
+        year: 'numeric',
+      }),
+      bankDetails: payload.bankDetails,
+    };
+    setSuppliers((prev) => [created, ...prev]);
+    setActiveSupplierId(created.id);
+    showToast(
+      `${created.businessName} application submitted! Awaiting ${BRAND_NAME} Admin verification.`
+    );
+  };
+
+  const handleApproveSupplier = (supplierId: string) => {
+    setSuppliers((prev) =>
+      prev.map((s) => (s.id === supplierId ? {...s, status: 'active'} : s))
+    );
+    showToast('Business verified — manufacturer/wholesaler can now list products');
+  };
+
+  const handleRejectSupplier = (supplierId: string) => {
+    setSuppliers((prev) =>
+      prev.map((s) => (s.id === supplierId ? {...s, status: 'rejected'} : s))
+    );
+    showToast('Business application declined');
+  };
+
+  const handleSubmitSupplierProduct = (supplier: SupplierAccount, product: JewelryPiece) => {
+    setProducts((prev) => [product, ...prev]);
+    showToast(
+      `Submitted ${product.name} (${supplier.businessName}) — awaiting Admin commission & approval`
+    );
+  };
+
+  const handleUpdateSupplierBank = (supplierId: string, bankDetails: BankDetails) => {
+    setSuppliers((prev) =>
+      prev.map((s) => (s.id === supplierId ? {...s, bankDetails} : s))
+    );
+    showToast('Supplier bank details updated');
+  };
+
+  const handleSettleSupplierPayout = (
+    supplier: SupplierAccount,
+    amount: number,
+    settlementRef: string
+  ) => {
+    const today = new Date().toLocaleDateString('en-US', {
+      month: 'short',
+      day: '2-digit',
+      year: 'numeric',
+    });
+    const record: SupplierSettlement = {
+      id: `sset-${Date.now()}`,
+      reference: `SUP-${Math.floor(410 + Math.random() * 580)}`,
+      supplierId: supplier.id,
+      businessName: supplier.businessName,
+      amount: Math.round(amount * 100) / 100,
+      settledAt: today,
+      settlementRef: settlementRef || `NEFT-${Date.now().toString().slice(-4)}`,
+    };
+    setSupplierSettlements((prev) => [record, ...prev]);
+    showToast(
+      `Wholesale payout of ${formatCurrency(record.amount)} recorded for ${supplier.businessName}`
+    );
+  };
+
+  const handleApproveSupplierProduct = (
+    productId: string,
+    pricing: {
+      adminCommission: number;
+      packingCharge: number;
+      deliveryCharge: number;
+      suggestedRetail: number;
+    }
+  ) => {
+    setProducts((prev) =>
+      prev.map((p) => {
+        if (p.id !== productId) return p;
+        const newBase =
+          p.supplier.rawWholesaleCost +
+          pricing.adminCommission +
+          pricing.packingCharge +
+          pricing.deliveryCharge;
+        return {
+          ...p,
+          active: true,
+          approvalStatus: 'approved',
+          availability: 'In Stock · Pan-India Delivery Included',
+          resellerBasePrice: newBase,
+          price: Math.max(pricing.suggestedRetail, newBase),
+          supplier: {
+            ...p.supplier,
+            adminCommission: pricing.adminCommission,
+            packingCharge: pricing.packingCharge,
+            deliveryCharge: pricing.deliveryCharge,
+          },
+        };
+      })
+    );
+    showToast('Product approved with your commission and published to all resellers');
+  };
+
+  const handleRejectSupplierProduct = (productId: string) => {
+    setProducts((prev) =>
+      prev.map((p) =>
+        p.id === productId ? {...p, active: false, approvalStatus: 'rejected'} : p
+      )
+    );
+    showToast('Supplier product listing declined');
+  };
+
+  const handleToggleSupplierStatus = (supplierId: string) => {
+    setSuppliers((prev) =>
+      prev.map((s) =>
+        s.id === supplierId
+          ? {...s, status: s.status === 'active' ? 'paused' : 'active'}
+          : s
+      )
+    );
+  };
+
+  const handleResetDemoData = () => {
+    setProducts(INITIAL_CATALOG_PIECES);
+    setResellers(INITIAL_RESELLERS);
+    setSuppliers(INITIAL_SUPPLIERS);
+    setOrders(INITIAL_ORDERS);
+    setWithdrawals(INITIAL_WITHDRAWALS);
+    setSupplierSettlements(INITIAL_SUPPLIER_SETTLEMENTS);
+    setDamageClaims(INITIAL_DAMAGE_CLAIMS);
+    setSettings(DEFAULT_PLATFORM_SETTINGS);
+    setActiveResellerId(INITIAL_RESELLERS[0].id);
+    setActiveSupplierId(INITIAL_SUPPLIERS[0].id);
+    updateBoutiqueUrl(null);
+    showToast('Sample Luxuraa data restored');
+  };
+
+  const handleSelectFooterCategory = (category: JewelryCategory) => {
+    setActiveView('storefront');
+    setSelectedCategory(category);
+    setSearchQuery('');
+    window.setTimeout(() => handleNavigateSection('collection'), 30);
+  };
+
+  return (
+    <div id="top" className="min-h-screen bg-[#FDF5F2] text-[#522B14] flex flex-col">
+      <Header
+        activeView={activeView}
+        cartCount={totalBagCount}
+        onOpenCart={() => setIsCartOpen(true)}
+        onSelectView={(view) => setActiveView(view)}
+        onNavigateSection={handleNavigateSection}
+        onOpenAuth={() => setIsAuthModalOpen(true)}
+        authLabel={headerAuthLabel}
+      />
+
+      {/* Mobile non-sticky view switcher */}
+      <div className="md:hidden bg-[#F6E2DA] border-b border-[#E4C8BC] px-3 py-2 flex items-center justify-between gap-1.5 text-xs overflow-x-auto">
+        {(
+          [
+            {id: 'storefront', label: 'Store'},
+            {id: 'reseller', label: 'Resellers'},
+            {id: 'supplier', label: 'Suppliers'},
+            {id: 'admin', label: 'Admin'},
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveView(tab.id)}
+            className={`flex-1 py-2 px-2 text-center border whitespace-nowrap ${
+              activeView === tab.id
+                ? 'bg-[#FFFBF9] border-[#B6824B] text-[#522B14] font-medium'
+                : 'border-transparent text-[#78523B]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Slim Reseller Store Attribution Bar */}
+      {activeView === 'storefront' && activeBoutique && (
+        <div className="bg-[#5A3118] text-[#FFFBF9] px-6 py-2.5 text-xs">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <span>
+                Shopping <strong>{activeBoutique.boutiqueName}</strong>
+              </span>
+              {activeBoutique.storeTagline && (
+                <>
+                  <span aria-hidden="true" className="text-[#D9B59F]">·</span>
+                  <span className="text-[#F5DCD2]">{activeBoutique.storeTagline}</span>
+                </>
+              )}
+              {activeBoutique.whatsappNumber && (
+                <>
+                  <span aria-hidden="true" className="text-[#D9B59F]">·</span>
+                  <span className="tabular-nums text-[#F5DCD2]">
+                    WhatsApp: {activeBoutique.whatsappNumber}
+                  </span>
+                </>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => updateBoutiqueUrl(null)}
+              className="underline text-[#F5DCD2] hover:text-white whitespace-nowrap cursor-pointer"
+            >
+              Return to {BRAND_NAME} Flagship
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeView === 'reseller' ? (
+        <ProtectedPortalGate
+          portal="reseller"
+          onOpenAuth={() => setIsAuthModalOpen(true)}
+          onReturnStorefront={() => setActiveView('storefront')}
+        >
+          <ResellerPortal
+            products={products}
+            resellers={resellers}
+            activeResellerId={activeResellerId}
+            orders={orders}
+            withdrawals={withdrawals}
+            settings={settings}
+            onSelectReseller={setActiveResellerId}
+            onRegisterReseller={handleRegisterReseller}
+            onUpdateBankDetails={handleUpdateBankDetails}
+            onUpdateStoreName={handleUpdateStoreName}
+            onUpdateStoreProfile={handleUpdateStoreProfile}
+            onUpdateCustomDomain={handleUpdateResellerDomain}
+            onVerifyCustomDomain={handleVerifyResellerDomain}
+            onToggleListing={handleToggleResellerListing}
+            onUpdateListingPrice={handleUpdateResellerListingPrice}
+            onPreviewBoutique={(slug) => {
+              updateBoutiqueUrl(slug);
+              setActiveView('storefront');
+              window.scrollTo({top: 0, behavior: 'smooth'});
+            }}
+            onRequestWithdrawal={handleRequestWithdrawal}
+            onPlaceManualOrder={handlePlaceManualResellerOrder}
+          />
+        </ProtectedPortalGate>
+      ) : activeView === 'supplier' ? (
+        <ProtectedPortalGate
+          portal="supplier"
+          onOpenAuth={() => setIsAuthModalOpen(true)}
+          onReturnStorefront={() => setActiveView('storefront')}
+        >
+          <SupplierPortal
+            suppliers={suppliers}
+            activeSupplierId={activeSupplierId}
+            products={products}
+            orders={orders}
+            settings={settings}
+            onSelectSupplier={setActiveSupplierId}
+            onRegisterSupplier={handleRegisterSupplier}
+            onSubmitSupplierProduct={handleSubmitSupplierProduct}
+            onAdjustStock={handleAdjustStock}
+            onUpdateSupplierBank={handleUpdateSupplierBank}
+          />
+        </ProtectedPortalGate>
+      ) : activeView === 'admin' ? (
+        <ProtectedPortalGate
+          portal="admin"
+          onOpenAuth={() => setIsAuthModalOpen(true)}
+          onReturnStorefront={() => setActiveView('storefront')}
+        >
+          <AdminPortal
+            products={products}
+            resellers={resellers}
+            suppliers={suppliers}
+            orders={orders}
+            withdrawals={withdrawals}
+            supplierSettlements={supplierSettlements}
+            damageClaims={damageClaims}
+            settings={settings}
+            onAddWholesaleProduct={handleAddWholesaleProduct}
+            onApproveSupplierProduct={handleApproveSupplierProduct}
+            onRejectSupplierProduct={handleRejectSupplierProduct}
+            onApproveSupplier={handleApproveSupplier}
+            onRejectSupplier={handleRejectSupplier}
+            onToggleSupplierStatus={handleToggleSupplierStatus}
+            onSettleSupplierPayout={handleSettleSupplierPayout}
+            onUpdateProductPricing={handleUpdateProductPricing}
+            onAdjustStock={handleAdjustStock}
+            onToggleProductActive={handleToggleProductActive}
+            onUpdateShipment={handleUpdateShipment}
+            onResolveDamageClaim={handleResolveDamageClaim}
+            onSettleWithdrawal={handleSettleWithdrawal}
+            onApproveReseller={handleApproveReseller}
+            onRejectReseller={handleRejectReseller}
+            onToggleResellerStatus={handleToggleResellerStatus}
+            onVerifyResellerDomain={handleVerifyResellerDomain}
+            onPreviewBoutique={(slug) => {
+              updateBoutiqueUrl(slug);
+              setActiveView('storefront');
+              window.scrollTo({top: 0, behavior: 'smooth'});
+            }}
+            onSaveSettings={setSettings}
+            onResetDemoData={handleResetDemoData}
+          />
+        </ProtectedPortalGate>
+      ) : (
+        <main className="flex-1">
+          {/* SECTION 1: BLUSH SILK & GOLD EDITORIAL SPLIT HERO */}
+          <section
+            aria-label={`${BRAND_NAME} Campaign`}
+            className="bg-gradient-to-br from-[#FBE8E0] via-[#F7DED4] to-[#F3D3C6] border-b border-[#E4C4B7]"
+          >
+            <div className="max-w-7xl mx-auto px-6 lg:px-10 py-14 lg:py-20">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-stretch">
+                <div className="lg:col-span-6 flex flex-col justify-center">
+                  <p className="font-display italic text-xl text-[#8C5A2B]">
+                    {activeBoutique
+                      ? `${activeBoutique.boutiqueName} · Official ${BRAND_NAME} Store`
+                      : BRAND_TAGLINE}
+                  </p>
+                  <h1 className="mt-4 font-display text-[clamp(2.5rem,4.4vw,4rem)] font-medium leading-[1.06] text-[#522B14] text-balance">
+                    Sculpted gold, set by hand for enduring radiance
+                  </h1>
+                  <p className="mt-5 text-[15px] sm:text-base text-[#6E4934] leading-relaxed max-w-lg">
+                    Luxury artificial jewellery in triple-micron 18K gold-vermeil with 57-facet AAA
+                    cubic zirconia. Prepaid checkout with blush velvet packing and insured delivery
+                    shipped directly by {BRAND_NAME}.
+                  </p>
+
+                  <div className="mt-8 flex flex-wrap items-center gap-6">
+                    <button
+                      type="button"
+                      onClick={() => handleNavigateSection('collection')}
+                      className="inline-flex items-center gap-3 min-h-[48px] px-7 py-3 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#B6824B] focus-visible:outline-offset-2"
+                    >
+                      <span>
+                        {activeBoutique ? 'Shop This Store' : 'Explore the Collection'}
+                      </span>
+                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActivePiece(heroSpotlightPiece)}
+                      className="inline-flex items-center gap-2 py-2 text-sm font-medium text-[#522B14] border-b border-[#8C5A2B]/60 hover:border-[#522B14] hover:text-[#8C5A2B] transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <span>Inspect the Valois Collar</span>
+                      <span className="tabular-nums text-[#78523B]">
+                        {formatCurrency(heroSpotlightPiece.price)}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="lg:col-span-6 relative min-h-[340px] lg:min-h-[500px] border border-[#DFBCAE] bg-[#FFFBF9] p-3">
+                  <div className="relative w-full h-full overflow-hidden">
+                    <ResilientImage
+                      src={HERO_IMAGE}
+                      alt="Valois Sculpted Pavé Collar in 18K champagne gold vermeil resting on Nero Marquina marble"
+                      title={`${BRAND_NAME} Valois Collar`}
+                      loading="eager"
+                      className="w-full h-full lg:h-full object-cover object-center"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#3B1E0F]/80 via-[#3B1E0F]/30 to-transparent"
+                    />
+                    <div className="absolute bottom-4 left-5 right-5 flex items-end justify-between gap-4">
+                      <div className="text-xs text-[#FDF5F2]">
+                        <p className="font-display text-lg leading-tight">
+                          Valois Sculpted Pavé Collar
+                        </p>
+                        <p className="text-[#F5DCD2] mt-0.5">
+                          240 hand-set AAA zirconia · 3.0 µm 18K vermeil
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="border-t border-[#E4C4B7] bg-[#FDF5F2]/80">
+              <div className="max-w-7xl mx-auto px-6 lg:px-10 py-4 flex flex-wrap items-center justify-between gap-x-8 gap-y-2 text-xs text-[#78523B]">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span>Prepaid Only (No COD)</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Packing & Insured Delivery Included</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Returns Only for Damaged Items</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsTrackModalOpen(true)}
+                  className="text-[#8C5A2B] font-medium underline underline-offset-4 hover:text-[#522B14] transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Track Order / Report Damaged Item
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* SECTION 2: THE CURATED COLLECTION */}
+          <section
+            id="collection"
+            aria-labelledby="collection-heading"
+            className="max-w-7xl mx-auto px-6 lg:px-10 py-20 lg:py-24 scroll-mt-16"
+          >
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 pb-8 border-b border-[#E4C8BC]">
+              <div>
+                <p className="font-display italic text-base text-[#8C5A2B]">
+                  {activeBoutique ? activeBoutique.boutiqueName : 'Curated Acquisitions'}
+                </p>
+                <h2
+                  id="collection-heading"
+                  className="mt-2 font-display text-3xl sm:text-4xl font-medium text-[#522B14] text-balance"
+                >
+                  {activeBoutique ? 'Selected Store Collection' : 'The Signature Collection'}
+                </h2>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsVaultOpen(true)}
+                className="inline-flex items-center gap-2.5 self-start md:self-auto min-h-[42px] px-4 py-2 text-sm text-[#522B14] bg-[#FFFBF9] border border-[#E0C2B5] hover:border-[#8C5A2B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Heart
+                  className={`w-4 h-4 ${
+                    savedIds.length > 0 ? 'fill-[#B6824B] text-[#B6824B]' : 'text-[#8C5A2B]'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="tabular-nums">Saved Pieces ({savedIds.length})</span>
+              </button>
+            </div>
+
+            {/* Filter & Search Bar */}
+            <div className="py-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#EFE0D8]">
+              <div
+                role="tablist"
+                aria-label="Filter jewellery by category"
+                className="flex items-center gap-6 overflow-x-auto pb-1 lg:pb-0"
+              >
+                {CATEGORIES.map((category) => {
+                  const isActive = selectedCategory === category;
+                  return (
+                    <button
+                      key={category}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => setSelectedCategory(category)}
+                      className={`pb-1.5 text-sm border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isActive
+                          ? 'border-[#8C5A2B] text-[#522B14] font-medium'
+                          : 'border-transparent text-[#78523B] hover:text-[#522B14]'
+                      }`}
+                    >
+                      {category}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="relative flex-1 sm:flex-initial">
+                  <Search
+                    className="w-4 h-4 text-[#9E7B67] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search pieces..."
+                    aria-label="Search collection"
+                    className="w-full sm:w-56 min-h-[40px] pl-9 pr-8 py-1.5 text-sm bg-[#FFFBF9] border border-[#E0C2B5] text-[#522B14] placeholder:text-[#A48372] focus:outline-none focus:border-[#8C5A2B] transition-colors"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9E7B67] hover:text-[#522B14] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 text-xs text-[#78523B]">
+                  <label htmlFor="sort-select" className="whitespace-nowrap">
+                    Sort:
+                  </label>
+                  <select
+                    id="sort-select"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as SortOption)}
+                    className="min-h-[40px] px-3 py-1.5 text-xs bg-[#FFFBF9] border border-[#E0C2B5] text-[#522B14] focus:outline-none focus:border-[#8C5A2B] cursor-pointer"
+                  >
+                    <option value="featured">Featured Order</option>
+                    <option value="price-asc">Price: Low to High</option>
+                    <option value="price-desc">Price: High to Low</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {filteredPieces.length === 0 ? (
+              <div className="py-20 text-center space-y-4">
+                <p className="font-display text-2xl text-[#522B14]">
+                  {activeBoutique && storefrontPieces.length === 0
+                    ? `${activeBoutique.boutiqueName} has not added pieces yet.`
+                    : 'No pieces match your current selection.'}
+                </p>
+                <p className="text-sm text-[#78523B]">
+                  {activeBoutique && storefrontPieces.length === 0
+                    ? 'Open the Reseller Portal to add pieces to this store page.'
+                    : 'Reset your search or explore another jewellery category.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCategory('All');
+                    setSearchQuery('');
+                  }}
+                  className="min-h-[42px] px-6 py-2 text-sm border border-[#8C5A2B] text-[#522B14] hover:bg-[#5A3118] hover:text-[#FFFBF9] hover:border-[#5A3118] transition-colors cursor-pointer"
+                >
+                  View Full Collection
+                </button>
+              </div>
+            ) : (
+              <div className="mt-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-12">
+                {filteredPieces.map((piece) => {
+                  const isSaved = savedIds.includes(piece.id);
+                  return (
+                    <article
+                      key={piece.id}
+                      className="group flex flex-col bg-[#FFFBF9] border border-[#E8CEC2] hover:border-[#B6824B] transition-colors duration-300 shadow-[0_8px_24px_-16px_rgba(90,49,24,0.22)]"
+                    >
+                      <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#F6E2DA] border-b border-[#EFE0D8]">
+                        <button
+                          type="button"
+                          onClick={() => setActivePiece(piece)}
+                          aria-label={`Inspect ${piece.name}`}
+                          className="block w-full h-full text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-[#B6824B]"
+                        >
+                          <ResilientImage
+                            src={piece.image}
+                            alt={piece.imageAlt}
+                            title={piece.name}
+                            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-500 ease-out"
+                          />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSave(piece.id)}
+                          aria-label={
+                            isSaved
+                              ? `Remove ${piece.name} from Private Vault`
+                              : `Save ${piece.name} to Private Vault`
+                          }
+                          className="absolute top-3.5 right-3.5 w-10 h-10 inline-flex items-center justify-center bg-[#FFFBF9]/92 border border-[#E4C8BC] text-[#522B14] hover:border-[#8C5A2B] transition-colors cursor-pointer shadow-sm"
+                        >
+                          <Heart
+                            className={`w-4 h-4 ${
+                              isSaved ? 'fill-[#B6824B] text-[#B6824B]' : 'text-[#78523B]'
+                            }`}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </div>
+
+                      <div className="flex-1 p-6 flex flex-col justify-between">
+                        <div>
+                          <div className="flex items-center justify-between gap-2 text-xs text-[#8C5A2B]">
+                            <span>{piece.category}</span>
+                            {piece.editionNote && (
+                              <span className="font-medium text-[#7A4B22]">
+                                {piece.editionNote}
+                              </span>
+                            )}
+                          </div>
+
+                          <h3 className="mt-2 font-display text-[23px] font-medium leading-snug text-[#522B14]">
+                            <button
+                              type="button"
+                              onClick={() => setActivePiece(piece)}
+                              className="text-left hover:text-[#8C5A2B] transition-colors cursor-pointer"
+                            >
+                              {piece.name}
+                            </button>
+                          </h3>
+
+                          <p className="mt-1.5 text-sm text-[#78523B] line-clamp-2 leading-relaxed">
+                            {piece.subtitle}
+                          </p>
+                        </div>
+
+                        <div className="mt-6 pt-4 border-t border-[#EFE0D8] flex items-center justify-between gap-4">
+                          <span className="text-[15px] font-medium text-[#522B14] tabular-nums">
+                            {formatCurrency(piece.price)}
+                          </span>
+
+                          <div className="flex items-center gap-5">
+                            <button
+                              type="button"
+                              onClick={() => setActivePiece(piece)}
+                              className="text-xs text-[#78523B] hover:text-[#522B14] transition-colors whitespace-nowrap cursor-pointer"
+                            >
+                              Details
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickAdd(piece)}
+                              className="text-xs font-medium text-[#8C5A2B] border-b border-[#B6824B]/70 hover:border-[#522B14] hover:text-[#522B14] pb-0.5 transition-colors whitespace-nowrap cursor-pointer"
+                            >
+                              Add to Bag
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* SECTION 3: RESELLER INVITATION & FOOTER */}
+          <section
+            id="salon"
+            aria-labelledby="salon-heading"
+            className="border-t border-[#E4C8BC] bg-[#F6E2DA] scroll-mt-16"
+          >
+            <div className="max-w-7xl mx-auto px-6 lg:px-10 py-20 lg:py-24">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-10 pb-16 border-b border-[#DFC0B3]">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-6 max-w-2xl">
+                  <img
+                    src={BRAND_LOGO}
+                    alt={`${BRAND_NAME} blush and gold royal crest`}
+                    className="w-24 h-24 sm:w-28 sm:h-28 rounded-full object-cover border border-[#D4A67C] shrink-0 shadow-sm"
+                  />
+                  <div>
+                    <p className="font-display italic text-base text-[#8C5A2B]">
+                      Free to Join · Your Own Store Name · {settings.weeklyPayoutDay} Bank Payouts
+                    </p>
+                    <h2
+                      id="salon-heading"
+                      className="mt-1.5 font-display text-3xl sm:text-4xl font-medium text-[#522B14] text-balance"
+                    >
+                      Open Your Own {BRAND_NAME} Reseller Store
+                    </h2>
+                    <p className="mt-2.5 text-sm text-[#6E4934] leading-relaxed">
+                      Register in 60 seconds, choose your store name, add the pieces you want with
+                      your commission, and share your link. {BRAND_NAME} collects prepaid payment,
+                      accepts, packs & ships every order, and transfers your commission to your
+                      bank {settings.weeklyPayoutDay.toLowerCase()}.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveView('reseller');
+                      window.scrollTo({top: 0, behavior: 'smooth'});
+                    }}
+                    className="min-h-[46px] px-7 py-3 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Open Reseller Store
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveView('supplier');
+                      window.scrollTo({top: 0, behavior: 'smooth'});
+                    }}
+                    className="min-h-[46px] px-6 py-3 text-sm font-medium border border-[#DFC1B4] bg-[#FFFBF9] text-[#522B14] hover:border-[#8C5A2B] transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Register Manufacturer / Wholesaler
+                  </button>
+                </div>
+              </div>
+
+              <footer className="pt-14 grid grid-cols-1 md:grid-cols-12 gap-10 text-sm">
+                <div className="md:col-span-5 space-y-3">
+                  <span className="font-display text-2xl font-semibold tracking-[0.03em] text-[#522B14]">
+                    {BRAND_NAME}
+                  </span>
+                  <p className="font-display italic text-sm text-[#8C5A2B]">{BRAND_TAGLINE}</p>
+                  <p className="text-xs text-[#6E4934] leading-relaxed max-w-sm">
+                    Prepaid checkout only (No COD). All sales are final — returns or replacements
+                    are approved only for items damaged in transit within{' '}
+                    {settings.damagedReturnWindowHours} hours of delivery.
+                  </p>
+                </div>
+
+                <div className="md:col-span-3 space-y-3">
+                  <h3 className="text-xs font-medium text-[#522B14]">Collections</h3>
+                  <ul className="space-y-2 text-xs text-[#6E4934]">
+                    {(['Necklaces', 'Earrings', 'Bracelets', 'Rings'] as JewelryCategory[]).map(
+                      (cat) => (
+                        <li key={cat}>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectFooterCategory(cat)}
+                            className="hover:text-[#522B14] transition-colors cursor-pointer"
+                          >
+                            {cat}
+                          </button>
+                        </li>
+                      )
+                    )}
+                  </ul>
+                </div>
+
+                <div className="md:col-span-4 space-y-3">
+                  <h3 className="text-xs font-medium text-[#522B14]">Platform & Policies</h3>
+                  <ul className="space-y-2 text-xs text-[#6E4934]">
+                    <li>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveView('reseller');
+                          window.scrollTo({top: 0, behavior: 'smooth'});
+                        }}
+                        className="hover:text-[#522B14] transition-colors cursor-pointer"
+                      >
+                        Reseller Dashboard & {settings.weeklyPayoutDay} Payouts
+                      </button>
+                    </li>
+                    <li>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveView('supplier');
+                          window.scrollTo({top: 0, behavior: 'smooth'});
+                        }}
+                        className="hover:text-[#522B14] transition-colors cursor-pointer"
+                      >
+                        Manufacturer & Wholesaler Partner Portal
+                      </button>
+                    </li>
+                    <li>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveView('admin');
+                          window.scrollTo({top: 0, behavior: 'smooth'});
+                        }}
+                        className="hover:text-[#522B14] transition-colors cursor-pointer"
+                      >
+                        Owner Admin — Approvals, Packing & Payouts
+                      </button>
+                    </li>
+                    <li>
+                      <button
+                        type="button"
+                        onClick={() => setIsTrackModalOpen(true)}
+                        className="hover:text-[#522B14] transition-colors cursor-pointer"
+                      >
+                        Track Order & 48h Damage Claim
+                      </button>
+                    </li>
+                    <li>
+                      <button
+                        type="button"
+                        onClick={() => setSalonModalMode('care')}
+                        className="hover:text-[#522B14] transition-colors cursor-pointer"
+                      >
+                        Jewellery Care & Damage Policy
+                      </button>
+                    </li>
+                    <li>
+                      <button
+                        type="button"
+                        onClick={() => setIsVaultOpen(true)}
+                        className="hover:text-[#522B14] transition-colors cursor-pointer"
+                      >
+                        Open Private Vault ({savedIds.length})
+                      </button>
+                    </li>
+                  </ul>
+                </div>
+
+                <div className="md:col-span-12 pt-8 border-t border-[#DFC0B3] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-[#78523B]">
+                  <span>© 2026 {BRAND_NAME}. All rights reserved.</span>
+                  <span>
+                    Prepaid Only (No COD) · Damaged-Only Returns · {settings.weeklyPayoutDay} Bank
+                    Payouts
+                  </span>
+                </div>
+              </footer>
+            </div>
+          </section>
+        </main>
+      )}
+
+      {/* Non-blocking Feedback Toast */}
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 right-6 z-40 max-w-sm bg-[#FFFBF9] border border-[#B6824B] px-5 py-3.5 shadow-xl flex items-center justify-between gap-5"
+        >
+          <span className="text-xs text-[#522B14]">{toastMessage}</span>
+          {activeView === 'storefront' && (
+            <button
+              type="button"
+              onClick={() => {
+                setToastMessage(null);
+                setIsCartOpen(true);
+              }}
+              className="text-xs font-medium text-[#8C5A2B] hover:text-[#522B14] whitespace-nowrap cursor-pointer"
+            >
+              View Bag
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Interactive Modals & Drawers */}
+      <ProductDetailModal
+        piece={activePiece}
+        isSaved={activePiece ? savedIds.includes(activePiece.id) : false}
+        onClose={() => setActivePiece(null)}
+        onAddToCart={handleAddToCart}
+        onToggleSave={handleToggleSave}
+      />
+
+      <CartDrawer
+        isOpen={isCartOpen}
+        items={cartItems}
+        settings={settings}
+        activeBoutique={activeBoutique}
+        onClose={() => setIsCartOpen(false)}
+        onUpdateQuantity={handleUpdateQuantity}
+        onRemoveItem={handleRemoveCartItem}
+        onCompleteOrder={handleCompleteCartOrder}
+      />
+
+      <VaultDrawer
+        isOpen={isVaultOpen}
+        pieces={savedPieces}
+        onClose={() => setIsVaultOpen(false)}
+        onRemoveSaved={handleToggleSave}
+        onInspectPiece={(piece) => setActivePiece(piece)}
+        onQuickAdd={handleQuickAdd}
+      />
+
+      <SalonModal mode={salonModalMode} onClose={() => setSalonModalMode(null)} />
+
+      <TrackAndClaimModal
+        isOpen={isTrackModalOpen}
+        orders={orders}
+        damageClaims={damageClaims}
+        settings={settings}
+        onClose={() => setIsTrackModalOpen(false)}
+        onSubmitDamageClaim={handleSubmitDamageClaim}
+      />
+
+      <AuthModal isOpen={isAuthModalOpen} onClose={() => setIsAuthModalOpen(false)} />
+    </div>
+  );
+}
