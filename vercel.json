@@ -4,8 +4,17 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
+      "source": "/auth/callback",
+      "destination": "/api/auth/callback"
+    },
+    {
+      "source": "/auth/callback/",
+      "destination": "/api/auth/callback"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ]
 }
+

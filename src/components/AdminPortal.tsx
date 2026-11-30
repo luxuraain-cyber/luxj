@@ -1,4 +1,4 @@
-import {useMemo, useState, type FormEvent} from 'react';
+import {useMemo, useState, type ChangeEvent, type FormEvent} from 'react';
 import {
   AlertTriangle,
   Check,
@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Store,
   Truck,
+  Upload,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -40,6 +41,7 @@ import {
   hasCompleteBankDetails,
   slugifyBoutique,
 } from '../utils/finance';
+import {supabase} from '../lib/supabase';
 import {ResilientImage} from './ResilientImage';
 import {PackingSlipModal} from './PackingSlipModal';
 
@@ -210,6 +212,9 @@ export function AdminPortal({
   const [newCategory, setNewCategory] = useState<Exclude<JewelryCategory, 'All'>>('Necklaces');
   const [newSubtitle, setNewSubtitle] = useState('');
   const [newImage, setNewImage] = useState(STUDIO_IMAGE_PRESETS[0].url);
+  const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
+  const [uploadedFileName, setUploadedFileName] = useState('');
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [newWholesalerName, setNewWholesalerName] = useState('');
   const [newWholesalerCity, setNewWholesalerCity] = useState('');
   const [newWholesalerContact, setNewWholesalerContact] = useState('');
@@ -410,8 +415,73 @@ export function AdminPortal({
     });
   }, [orders, orderFilter, orderSearch]);
 
+  const handleAdminImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const allowedTypes: Record<string, string> = {
+      'image/jpeg': 'jpg',
+      'image/png': 'png',
+      'image/webp': 'webp',
+    };
+    const ext = allowedTypes[file.type];
+    if (!ext) {
+      setAddError('Please upload a JPG, PNG, or WebP jewellery photograph.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setAddError('Please upload a jewellery image under 5 MB.');
+      return;
+    }
+
+    setAddError('');
+    setUploadedFileName(file.name);
+    setIsUploadingImage(true);
+
+    try {
+      const localDataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') {
+            resolve(reader.result);
+          } else {
+            reject(new Error('Could not read image file.'));
+          }
+        };
+        reader.onerror = () => reject(new Error('Could not read image file.'));
+        reader.readAsDataURL(file);
+      });
+
+      setUploadedImageUrl(localDataUrl);
+
+      if (supabase) {
+        const safePath = `admin-catalog/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+        const {error: uploadError} = await supabase.storage
+          .from('product-images')
+          .upload(safePath, file, {contentType: file.type, upsert: false});
+        if (!uploadError) {
+          const {data: publicData} = supabase.storage
+            .from('product-images')
+            .getPublicUrl(safePath);
+          if (publicData?.publicUrl) {
+            setUploadedImageUrl(publicData.publicUrl);
+          }
+        }
+      }
+    } catch {
+      setAddError('Could not read the selected image file. Please try another photo.');
+      setUploadedFileName('');
+    } finally {
+      setIsUploadingImage(false);
+    }
+  };
+
   const handleCreateProduct = (e: FormEvent) => {
     e.preventDefault();
+    if (isUploadingImage) {
+      return;
+    }
     const rawCost = Number(newRawCost);
     const adminCut = Number(newAdminCut);
     const packing = Number(newPackingCharge);
@@ -438,6 +508,8 @@ export function AdminPortal({
       return;
     }
 
+    const resolvedImage = uploadedImageUrl || newImage;
+
     const created: JewelryPiece = {
       id: `wh-${Date.now()}`,
       sku: newSku.trim().toUpperCase(),
@@ -449,7 +521,7 @@ export function AdminPortal({
       resellerBasePrice: basePrice,
       stockCount: Math.max(0, stock || 10),
       active: true,
-      image: newImage,
+      image: resolvedImage,
       imageAlt: `${newName.trim()} studio photograph`,
       availability: stock > 0 ? 'In Stock · Delivery Included' : 'Restocking Soon',
       description: `Curated jewellery listed by ${BRAND_NAME} Admin, plated in 3.0 microns of 18K gold vermeil over hypoallergenic recycled brass, packed in our signature blush velvet box with insured delivery included.`,
@@ -482,6 +554,9 @@ export function AdminPortal({
     setNewName('');
     setNewSku('');
     setNewSubtitle('');
+    setUploadedImageUrl(null);
+    setUploadedFileName('');
+    setIsUploadingImage(false);
     setNewWholesalerName('');
     setNewWholesalerCity('');
     setNewWholesalerContact('');
@@ -2557,12 +2632,16 @@ export function AdminPortal({
                 </div>
                 <div>
                   <label htmlFor="wh-img" className="block text-xs text-[#78523B] mb-1">
-                    Studio Photograph
+                    Studio Photograph Preset
                   </label>
                   <select
                     id="wh-img"
                     value={newImage}
-                    onChange={(e) => setNewImage(e.target.value)}
+                    onChange={(e) => {
+                      setNewImage(e.target.value);
+                      setUploadedImageUrl(null);
+                      setUploadedFileName('');
+                    }}
                     className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
                   >
                     {STUDIO_IMAGE_PRESETS.map((img) => (
@@ -2571,6 +2650,60 @@ export function AdminPortal({
                       </option>
                     ))}
                   </select>
+                </div>
+              </div>
+
+              {/* Upload Jewellery Photograph + Live Preview */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-4 p-3.5 bg-[#FDF5F2] border border-[#E4C8BC]">
+                <div className="w-20 h-20 shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#DFC1B4]">
+                  <ResilientImage
+                    key={uploadedImageUrl || newImage}
+                    src={uploadedImageUrl || newImage}
+                    alt={newName.trim() || 'Jewellery preview'}
+                    title={newName.trim() || BRAND_NAME}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="flex-1 min-w-0 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-medium text-[#522B14]">
+                      Upload Jewellery Photo
+                    </p>
+                    <span className="text-[11px] text-[#78523B]">
+                      {uploadedImageUrl ? 'Custom photo selected' : 'Using studio preset'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <label className="inline-flex items-center justify-center gap-2 min-h-[38px] px-4 py-1.5 text-xs font-medium border border-[#DFC1B4] bg-[#FFFDFC] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer">
+                      <Upload className="w-3.5 h-3.5 text-[#8C5A2B]" />
+                      <span className="truncate max-w-[210px]">
+                        {isUploadingImage
+                          ? 'Uploading photo...'
+                          : uploadedFileName || 'Choose Image (JPG, PNG, WebP)'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleAdminImageUpload}
+                        className="sr-only"
+                      />
+                    </label>
+                    {uploadedImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUploadedImageUrl(null);
+                          setUploadedFileName('');
+                        }}
+                        className="min-h-[38px] px-3 py-1.5 text-xs text-[#7A231E] hover:underline cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[#78523B]">
+                    Upload your own product photograph (up to 5 MB) or pick a studio preset above.
+                  </p>
                 </div>
               </div>
 
@@ -2739,9 +2872,10 @@ export function AdminPortal({
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[42px] px-6 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer"
+                  disabled={isUploadingImage}
+                  className="min-h-[42px] px-6 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  Publish Jewellery Piece
+                  {isUploadingImage ? 'Uploading Photo...' : 'Publish Jewellery Piece'}
                 </button>
               </div>
             </form>

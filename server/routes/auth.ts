@@ -44,12 +44,19 @@ authRouter.get('/google/status', (_req: Request, res: Response) => {
   res.status(result.status).json(result.body);
 });
 
+function resolveRequestOrigin(req: Request): string | undefined {
+  const host = req.get('x-forwarded-host') || req.get('host');
+  if (!host) return undefined;
+  const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+  return `${proto}://${host.split(',')[0].trim()}`;
+}
+
 /**
  * GET /api/auth/google/url
  * Returns Google's authorization URL with a signed state token for popup OAuth.
  */
 authRouter.get('/google/url', (req: Request, res: Response) => {
-  const result = getGoogleOAuthUrlResult(req.query.track);
+  const result = getGoogleOAuthUrlResult(req.query.track, resolveRequestOrigin(req));
   res.status(result.status).json(result.body);
 });
 

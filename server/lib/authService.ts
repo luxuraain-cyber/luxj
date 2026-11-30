@@ -66,7 +66,36 @@ function resolveBootstrapEmail(): string {
   return (process.env.ADMIN_BOOTSTRAP_EMAIL || 'luxuraain@gmail.com').trim().toLowerCase();
 }
 
-function getGoogleOAuthCredentials(): {clientId: string; clientSecret: string; redirectUri: string} | null {
+export function getPublicSupabaseClientConfig(): {url: string; anonKey: string} | null {
+  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
+  const anonKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+  if (!url || !anonKey) {
+    return null;
+  }
+  return {url, anonKey};
+}
+
+function isTrustedOrigin(origin?: string): origin is string {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      (parsed.protocol === 'https:' &&
+        (host === 'www.luxuraa.in' ||
+          host === 'luxuraa.in' ||
+          host.endsWith('.run.app') ||
+          host.endsWith('.vercel.app'))) ||
+      (parsed.protocol === 'http:' && (host === 'localhost' || host === '127.0.0.1'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getGoogleOAuthCredentials(
+  requestOrigin?: string
+): {clientId: string; clientSecret: string; redirectUri: string} | null {
   const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
   const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
   if (!clientId || !clientSecret) {
@@ -74,8 +103,14 @@ function getGoogleOAuthCredentials(): {clientId: string; clientSecret: string; r
   }
   const explicitRedirect = (process.env.GOOGLE_REDIRECT_URI || '').trim();
   const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  const trustedReqOrigin = isTrustedOrigin(requestOrigin) ? requestOrigin.replace(/\/+$/, '') : '';
   const redirectUri =
-    explicitRedirect || (appUrl ? `${appUrl}/auth/callback` : 'http://localhost:3000/auth/callback');
+    explicitRedirect ||
+    (appUrl
+      ? `${appUrl}/auth/callback`
+      : trustedReqOrigin
+        ? `${trustedReqOrigin}/auth/callback`
+        : 'http://localhost:3000/auth/callback');
   return {clientId, clientSecret, redirectUri};
 }
 
@@ -493,18 +528,21 @@ export async function bootstrapAdminResult(authUser: AuthenticatedUser): Promise
 
 export function getGoogleOAuthStatusResult(): ServiceResult {
   const creds = getGoogleOAuthCredentials();
+  const publicSupabase = getPublicSupabaseClientConfig();
   return {
     status: 200,
     body: {
       ok: true,
       configured: Boolean(creds),
       supabaseConfigured: isServerSupabaseConfigured(),
+      supabaseUrl: publicSupabase?.url ?? null,
+      supabaseAnonKey: publicSupabase?.anonKey ?? null,
     },
   };
 }
 
-export function getGoogleOAuthUrlResult(rawTrack: unknown): ServiceResult {
-  const creds = getGoogleOAuthCredentials();
+export function getGoogleOAuthUrlResult(rawTrack: unknown, requestOrigin?: string): ServiceResult {
+  const creds = getGoogleOAuthCredentials(requestOrigin);
   if (!creds) {
     return {
       status: 503,
@@ -541,6 +579,7 @@ export async function handleGoogleOAuthCallbackHtml(query: {
   code?: unknown;
   state?: unknown;
   error?: unknown;
+  requestOrigin?: string;
 }): Promise<{status: number; html: string}> {
   if (typeof query.error === 'string' && query.error) {
     return {
@@ -575,7 +614,7 @@ export async function handleGoogleOAuthCallbackHtml(query: {
     };
   }
 
-  const creds = getGoogleOAuthCredentials();
+  const creds = getGoogleOAuthCredentials(query.requestOrigin);
   if (!creds) {
     return {
       status: 503,

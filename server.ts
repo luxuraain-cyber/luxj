@@ -3,7 +3,10 @@ import express, {type Request, type Response} from 'express';
 import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
-import {handleGoogleOAuthCallbackHtml} from './server/lib/authService.ts';
+import {
+  getPublicSupabaseClientConfig,
+  handleGoogleOAuthCallbackHtml,
+} from './server/lib/authService.ts';
 import {isServerSupabaseConfigured} from './server/lib/supabaseAdmin.ts';
 import {authRouter} from './server/routes/auth.ts';
 
@@ -62,10 +65,14 @@ async function startServer() {
 
   // Google OAuth popup callback (handles trailing slash too)
   app.get(['/auth/callback', '/auth/callback/'], async (req: Request, res: Response) => {
+    const host = req.get('x-forwarded-host') || req.get('host');
+    const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+    const requestOrigin = host ? `${proto}://${host.split(',')[0].trim()}` : undefined;
     const result = await handleGoogleOAuthCallbackHtml({
       code: req.query.code,
       state: req.query.state,
       error: req.query.error,
+      requestOrigin,
     });
     res.status(result.status).type('html').send(result.html);
   });
@@ -82,17 +89,24 @@ async function startServer() {
     <p>Completing Google sign-in with Luxuraa...</p>
     <script>
       (function () {
-        if (window.opener) {
-          window.opener.postMessage(
-            {
-              type: 'LUXURAA_SUPABASE_OAUTH_RESULT',
-              search: window.location.search || '',
-              hash: window.location.hash || '',
-            },
-            window.location.origin
-          );
-          window.close();
+        if (!window.opener) return;
+        var payload = {
+          type: 'LUXURAA_SUPABASE_OAUTH_RESULT',
+          search: window.location.search || '',
+          hash: window.location.hash || '',
+        };
+        var targets = [window.location.origin];
+        if (window.location.origin === 'https://www.luxuraa.in') {
+          targets.push('https://luxuraa.in');
+        } else if (window.location.origin === 'https://luxuraa.in') {
+          targets.push('https://www.luxuraa.in');
         }
+        for (var i = 0; i < targets.length; i++) {
+          try {
+            window.opener.postMessage(payload, targets[i]);
+          } catch (e) {}
+        }
+        window.close();
       })();
     </script>
   </body>
@@ -122,11 +136,25 @@ async function startServer() {
     const indexHtmlPath = path.join(distDir, 'index.html');
 
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
+      app.use(express.static(distDir, {index: false}));
     }
 
     app.get('*', (_req: Request, res: Response) => {
       if (fs.existsSync(indexHtmlPath)) {
+        const publicSupabase = getPublicSupabaseClientConfig();
+        if (publicSupabase) {
+          const rawHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+          const serialized = JSON.stringify({
+            supabaseUrl: publicSupabase.url,
+            supabaseAnonKey: publicSupabase.anonKey,
+          }).replace(/</g, '\\u003c');
+          const injectedHtml = rawHtml.replace(
+            '</head>',
+            `<script>window.__LUXURAA_PUBLIC_CONFIG__=${serialized};</script></head>`
+          );
+          res.type('html').send(injectedHtml);
+          return;
+        }
         res.sendFile(indexHtmlPath);
       } else {
         res.status(404).send('Production build not found. Run npm run build first.');

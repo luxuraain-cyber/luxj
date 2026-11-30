@@ -7,9 +7,9 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type {Session, User} from '@supabase/supabase-js';
+import type {Session, SupabaseClient, User} from '@supabase/supabase-js';
 import {
-  isSupabaseConfigured,
+  configureRuntimeSupabase,
   SUPER_ADMIN_EMAIL,
   supabase,
   type AccountTrack,
@@ -103,6 +103,8 @@ function filterValidRoles(rawRoles: unknown): DatabaseRole[] {
 }
 
 export function AuthProvider({children}: {children: ReactNode}) {
+  const [supabaseClient, setSupabaseClient] = useState<SupabaseClient | null>(() => supabase);
+  const supabaseConfigured = Boolean(supabaseClient);
   const [session, setSession] = useState<Session | null>(null);
   const [serverToken, setServerToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | AuthUserIdentity | null>(null);
@@ -110,31 +112,50 @@ export function AuthProvider({children}: {children: ReactNode}) {
   const [roles, setRoles] = useState<DatabaseRole[]>([]);
   const [resellerStatus, setResellerStatus] = useState<ApprovalState>('none');
   const [supplierStatus, setSupplierStatus] = useState<ApprovalState>('none');
-  const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
-  const [googleOAuthConfigured, setGoogleOAuthConfigured] = useState<boolean>(isSupabaseConfigured);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [googleOAuthConfigured, setGoogleOAuthConfigured] = useState<boolean>(() =>
+    Boolean(supabase)
+  );
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
   const [schemaNotice, setSchemaNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    if (isSupabaseConfigured) {
+    if (supabaseClient) {
       setGoogleOAuthConfigured(true);
       return;
     }
     let active = true;
     fetch('/api/auth/google/status')
       .then((res) => res.json())
-      .then((data: {configured?: boolean}) => {
-        if (active) {
+      .then(
+        (data: {
+          configured?: boolean;
+          supabaseUrl?: string | null;
+          supabaseAnonKey?: string | null;
+        }) => {
+          if (!active) return;
+          const runtimeClient = configureRuntimeSupabase(
+            data?.supabaseUrl,
+            data?.supabaseAnonKey
+          );
+          if (runtimeClient) {
+            setSupabaseClient(runtimeClient);
+            setGoogleOAuthConfigured(true);
+            return;
+          }
           setGoogleOAuthConfigured(Boolean(data?.configured));
+          setLoading(false);
         }
-      })
+      )
       .catch(() => {
-        // Non-fatal
+        if (active) {
+          setLoading(false);
+        }
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [supabaseClient]);
 
   const resetAccountData = useCallback(() => {
     setServerToken(null);
@@ -162,25 +183,25 @@ export function AuthProvider({children}: {children: ReactNode}) {
 
   const loadAccountData = useCallback(
     async (activeUser: User | null) => {
-      if (!supabase || !activeUser) {
+      if (!supabaseClient || !activeUser) {
         resetAccountData();
         return;
       }
 
       try {
         const [profileRes, rolesRes, resellerRes, supplierRes] = await Promise.all([
-          supabase
+          supabaseClient
             .from('profiles')
             .select('id, email, full_name, phone, avatar_url, is_active, created_at, updated_at')
             .eq('id', activeUser.id)
             .maybeSingle(),
-          supabase.from('user_roles').select('role').eq('user_id', activeUser.id),
-          supabase
+          supabaseClient.from('user_roles').select('role').eq('user_id', activeUser.id),
+          supabaseClient
             .from('reseller_profiles')
             .select('approval_status')
             .eq('user_id', activeUser.id)
             .maybeSingle(),
-          supabase
+          supabaseClient
             .from('supplier_profiles')
             .select('verification_status')
             .eq('user_id', activeUser.id)
@@ -257,18 +278,18 @@ export function AuthProvider({children}: {children: ReactNode}) {
         );
       }
     },
-    [resetAccountData]
+    [resetAccountData, supabaseClient]
   );
 
   useEffect(() => {
-    if (!supabase) {
-      setLoading(false);
+    if (!supabaseClient) {
       return;
     }
 
     let isMounted = true;
+    setLoading(true);
 
-    supabase.auth
+    supabaseClient.auth
       .getSession()
       .then(async ({data}) => {
         if (!isMounted) return;
@@ -278,13 +299,19 @@ export function AuthProvider({children}: {children: ReactNode}) {
         if (currentSession?.user) {
           await loadAccountData(currentSession.user);
         }
+        if (
+          window.location.pathname.replace(/\/+$/, '') === '/auth/supabase-callback' &&
+          !window.opener
+        ) {
+          window.history.replaceState({}, document.title, '/');
+        }
         if (isMounted) setLoading(false);
       })
       .catch(() => {
         if (isMounted) setLoading(false);
       });
 
-    const {data: listener} = supabase.auth.onAuthStateChange((event, nextSession) => {
+    const {data: listener} = supabaseClient.auth.onAuthStateChange((event, nextSession) => {
       if (!isMounted) return;
       if (event === 'PASSWORD_RECOVERY') {
         setIsPasswordRecovery(true);
@@ -292,6 +319,31 @@ export function AuthProvider({children}: {children: ReactNode}) {
       setSession(nextSession ?? null);
       setUser(nextSession?.user ?? null);
       if (nextSession?.user) {
+        let pendingTrack: string | null = null;
+        try {
+          pendingTrack = sessionStorage.getItem('luxuraa_pending_oauth_track');
+          if (pendingTrack) {
+            sessionStorage.removeItem('luxuraa_pending_oauth_track');
+          }
+        } catch {
+          pendingTrack = null;
+        }
+        if (
+          pendingTrack &&
+          nextSession.access_token &&
+          nextSession.user.email &&
+          nextSession.user.email.trim().toLowerCase() !== SUPER_ADMIN_EMAIL
+        ) {
+          const safeTrack: AccountTrack = pendingTrack === 'supplier' ? 'supplier' : 'reseller';
+          void fetch('/api/auth/register-intent', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${nextSession.access_token}`,
+            },
+            body: JSON.stringify({requestedTrack: safeTrack}),
+          }).catch(() => undefined);
+        }
         void loadAccountData(nextSession.user);
       } else {
         resetAccountData();
@@ -302,11 +354,11 @@ export function AuthProvider({children}: {children: ReactNode}) {
       isMounted = false;
       listener.subscription.unsubscribe();
     };
-  }, [loadAccountData, resetAccountData]);
+  }, [loadAccountData, resetAccountData, supabaseClient]);
 
   const refreshAccount = useCallback(async () => {
-    if (supabase) {
-      const {data} = await supabase.auth.getUser();
+    if (supabaseClient) {
+      const {data} = await supabaseClient.auth.getUser();
       setUser(data.user ?? null);
       if (data.user) {
         await loadAccountData(data.user);
@@ -325,7 +377,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
     } catch {
       // Ignore transient network errors during manual refresh
     }
-  }, [applyServerAccount, loadAccountData, serverToken]);
+  }, [applyServerAccount, loadAccountData, serverToken, supabaseClient]);
 
   const signIn = useCallback(
     async (email: string, password: string): Promise<ActionResult> => {
@@ -334,7 +386,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
         return {ok: false, message: 'Please enter both your email address and password.'};
       }
 
-      if (!supabase) {
+      if (!supabaseClient) {
         try {
           const response = await fetch('/api/auth/login', {
             method: 'POST',
@@ -362,7 +414,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
         }
       }
 
-      const {error} = await supabase.auth.signInWithPassword({
+      const {error} = await supabaseClient.auth.signInWithPassword({
         email: cleanEmail,
         password,
       });
@@ -373,7 +425,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
 
       return {ok: true, message: 'Signed in to Luxuraa.'};
     },
-    [applyServerAccount]
+    [applyServerAccount, supabaseClient]
   );
 
   const signUp = useCallback(
@@ -399,7 +451,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
       const safeTrack: AccountTrack = requestedTrack === 'supplier' ? 'supplier' : 'reseller';
       const isBootstrapEmail = cleanEmail === SUPER_ADMIN_EMAIL;
 
-      if (!supabase) {
+      if (!supabaseClient) {
         try {
           const response = await fetch('/api/auth/signup', {
             method: 'POST',
@@ -441,7 +493,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
         }
       }
 
-      const {data, error} = await supabase.auth.signUp({
+      const {data, error} = await supabaseClient.auth.signUp({
         email: cleanEmail,
         password,
         options: {
@@ -490,12 +542,12 @@ export function AuthProvider({children}: {children: ReactNode}) {
             : 'Partner account created. Super Admin approval unlocks full store and settlement access.',
       };
     },
-    [applyServerAccount, loadAccountData]
+    [applyServerAccount, loadAccountData, supabaseClient]
   );
 
   const signOut = useCallback(async () => {
-    if (supabase) {
-      await supabase.auth.signOut();
+    if (supabaseClient) {
+      await supabaseClient.auth.signOut();
     } else if (serverToken) {
       try {
         await fetch('/api/auth/logout', {
@@ -508,35 +560,38 @@ export function AuthProvider({children}: {children: ReactNode}) {
     }
     setIsPasswordRecovery(false);
     resetAccountData();
-  }, [resetAccountData, serverToken]);
+  }, [resetAccountData, serverToken, supabaseClient]);
 
-  const requestPasswordReset = useCallback(async (email: string): Promise<ActionResult> => {
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail) {
-      return {ok: false, message: 'Enter your registered email address.'};
-    }
+  const requestPasswordReset = useCallback(
+    async (email: string): Promise<ActionResult> => {
+      const cleanEmail = email.trim().toLowerCase();
+      if (!cleanEmail) {
+        return {ok: false, message: 'Enter your registered email address.'};
+      }
 
-    if (!supabase) {
+      if (!supabaseClient) {
+        return {
+          ok: false,
+          message:
+            'Email password recovery links activate once Supabase email SMTP is configured. Sign in with your password or create a new account.',
+        };
+      }
+
+      const {error} = await supabaseClient.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: window.location.origin,
+      });
+
+      if (error) {
+        return {ok: false, message: error.message};
+      }
+
       return {
-        ok: false,
-        message:
-          'Email password recovery links activate once Supabase email SMTP is configured. Sign in with your password or create a new account.',
+        ok: true,
+        message: 'Password reset link sent. Please check your email inbox.',
       };
-    }
-
-    const {error} = await supabase.auth.resetPasswordForEmail(cleanEmail, {
-      redirectTo: window.location.origin,
-    });
-
-    if (error) {
-      return {ok: false, message: error.message};
-    }
-
-    return {
-      ok: true,
-      message: 'Password reset link sent. Please check your email inbox.',
-    };
-  }, []);
+    },
+    [supabaseClient]
+  );
 
   const updatePassword = useCallback(
     async (newPassword: string, currentPassword?: string): Promise<ActionResult> => {
@@ -544,7 +599,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
         return {ok: false, message: 'New password must be at least 8 characters long.'};
       }
 
-      if (!supabase) {
+      if (!supabaseClient) {
         if (!serverToken) {
           return {ok: false, message: 'Please sign in first to update your password.'};
         }
@@ -573,7 +628,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
         }
       }
 
-      const {error} = await supabase.auth.updateUser({password: newPassword});
+      const {error} = await supabaseClient.auth.updateUser({password: newPassword});
       if (error) {
         return {ok: false, message: error.message};
       }
@@ -581,7 +636,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
       setIsPasswordRecovery(false);
       return {ok: true, message: 'Your password has been updated.'};
     },
-    [serverToken]
+    [serverToken, supabaseClient]
   );
 
   const updateProfile = useCallback(
@@ -596,7 +651,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
         return {ok: false, message: 'Full name cannot be empty.'};
       }
 
-      if (!supabase) {
+      if (!supabaseClient) {
         if (!serverToken) {
           return {ok: false, message: 'Session expired. Please sign in again.'};
         }
@@ -624,7 +679,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
         }
       }
 
-      const {error: dbError} = await supabase
+      const {error: dbError} = await supabaseClient
         .from('profiles')
         .update({
           full_name: cleanName,
@@ -636,18 +691,18 @@ export function AuthProvider({children}: {children: ReactNode}) {
         return {ok: false, message: dbError.message};
       }
 
-      await supabase.auth.updateUser({
+      await supabaseClient.auth.updateUser({
         data: {full_name: cleanName, phone: cleanPhone || null},
       });
 
       await loadAccountData(user as User);
       return {ok: true, message: 'Profile saved.'};
     },
-    [applyServerAccount, loadAccountData, serverToken, user]
+    [applyServerAccount, loadAccountData, serverToken, supabaseClient, user]
   );
 
   const claimInitialAdmin = useCallback(async (): Promise<ActionResult> => {
-    const token = supabase ? session?.access_token : serverToken;
+    const token = supabaseClient ? session?.access_token : serverToken;
     if (!token) {
       return {ok: false, message: 'Sign in with your owner email first.'};
     }
@@ -686,26 +741,54 @@ export function AuthProvider({children}: {children: ReactNode}) {
         message: 'Could not reach the Luxuraa backend to verify admin bootstrap.',
       };
     }
-  }, [refreshAccount, serverToken, session]);
+  }, [refreshAccount, serverToken, session, supabaseClient]);
 
   const signInWithGoogle = useCallback(
     async (requestedTrack: AccountTrack = 'reseller'): Promise<ActionResult> => {
       const safeTrack: AccountTrack = requestedTrack === 'supplier' ? 'supplier' : 'reseller';
+      const activeSupabase = supabaseClient;
 
-      if (supabase) {
+      if (activeSupabase) {
+        const isInIframe = (() => {
+          try {
+            return window.self !== window.top;
+          } catch {
+            return true;
+          }
+        })();
+
         const popup = window.open(
           'about:blank',
           'luxuraa_google_oauth',
           'width=520,height=660,noopener=no'
         );
+
         if (!popup) {
+          if (!isInIframe) {
+            try {
+              sessionStorage.setItem('luxuraa_pending_oauth_track', safeTrack);
+            } catch {
+              // Ignore storage restrictions
+            }
+            const {error: redirectError} = await activeSupabase.auth.signInWithOAuth({
+              provider: 'google',
+              options: {
+                redirectTo: window.location.origin,
+                queryParams: {prompt: 'select_account'},
+              },
+            });
+            if (redirectError) {
+              return {ok: false, message: redirectError.message};
+            }
+            return {ok: true, message: 'Redirecting to Google Sign-In...'};
+          }
           return {
             ok: false,
             message: 'Popup was blocked by your browser. Please allow popups for Google sign-in.',
           };
         }
 
-        const {data, error} = await supabase.auth.signInWithOAuth({
+        const {data, error} = await activeSupabase.auth.signInWithOAuth({
           provider: 'google',
           options: {
             redirectTo: `${window.location.origin}/auth/supabase-callback`,
@@ -743,12 +826,18 @@ export function AuthProvider({children}: {children: ReactNode}) {
           }, 400);
 
           const onMessage = async (event: MessageEvent) => {
-            if (event.origin !== window.location.origin) return;
+            const validOrigin =
+              event.origin === window.location.origin ||
+              event.origin === 'https://www.luxuraa.in' ||
+              event.origin === 'https://luxuraa.in';
+            if (!validOrigin) return;
             if (event.data?.type !== 'LUXURAA_SUPABASE_OAUTH_RESULT') return;
 
             try {
               const searchParams = new URLSearchParams(String(event.data.search || ''));
-              const hashParams = new URLSearchParams(String(event.data.hash || '').replace(/^#/, ''));
+              const hashParams = new URLSearchParams(
+                String(event.data.hash || '').replace(/^#/, '')
+              );
               const oauthErr =
                 searchParams.get('error_description') ||
                 searchParams.get('error') ||
@@ -767,16 +856,16 @@ export function AuthProvider({children}: {children: ReactNode}) {
               let activeToken: string | undefined;
               let activeUser: User | null = null;
 
-              if (authCode && supabase) {
-                const exchanged = await supabase.auth.exchangeCodeForSession(authCode);
+              if (authCode) {
+                const exchanged = await activeSupabase.auth.exchangeCodeForSession(authCode);
                 if (exchanged.error) {
                   finish({ok: false, message: exchanged.error.message});
                   return;
                 }
                 activeToken = exchanged.data.session?.access_token;
                 activeUser = exchanged.data.user ?? null;
-              } else if (accessToken && refreshToken && supabase) {
-                const setRes = await supabase.auth.setSession({
+              } else if (accessToken && refreshToken) {
+                const setRes = await activeSupabase.auth.setSession({
                   access_token: accessToken,
                   refresh_token: refreshToken,
                 });
@@ -933,7 +1022,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
         return {ok: false, message: 'Unable to reach the Luxuraa Google sign-in endpoint.'};
       }
     },
-    [applyServerAccount, googleOAuthConfigured, loadAccountData]
+    [applyServerAccount, googleOAuthConfigured, loadAccountData, supabaseClient]
   );
 
   const value = useMemo<AuthContextValue>(
@@ -945,7 +1034,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
       resellerStatus,
       supplierStatus,
       loading,
-      isSupabaseConfigured,
+      isSupabaseConfigured: supabaseConfigured,
       googleOAuthConfigured,
       isPasswordRecovery,
       schemaNotice,
@@ -980,6 +1069,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
       signInWithGoogle,
       signOut,
       signUp,
+      supabaseConfigured,
       supplierStatus,
       updatePassword,
       updateProfile,
