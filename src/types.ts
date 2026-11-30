@@ -1,4 +1,10 @@
-export type JewelryCategory = 'All' | 'Necklaces' | 'Earrings' | 'Bracelets' | 'Rings';
+export type JewelryCategory =
+  | 'All'
+  | 'Necklaces'
+  | 'Earrings'
+  | 'Bracelets'
+  | 'Rings'
+  | (string & {});
 
 export type FinishName = '18K Champagne Gold' | '18K Rose Vermeil' | 'Platinum Rhodium';
 
@@ -27,6 +33,36 @@ export interface FinishOption {
 export interface MaterialSpec {
   label: string;
   value: string;
+}
+
+export interface ProductVariantRow {
+  id: string;
+  sku: string;
+  label: string;
+  finish?: FinishName;
+  size?: string;
+  options: Record<string, string>;
+  priceDelta: number;
+  stockCount: number;
+}
+
+export interface AdminAttributeDef {
+  id: string;
+  name: string;
+  options: string[];
+}
+
+export interface AdminVariantOptionDef {
+  id: string;
+  name: string;
+  values: string[];
+}
+
+export interface CatalogTaxonomy {
+  categories: Record<string, string[]>;
+  variantOptions: AdminVariantOptionDef[];
+  attributes: AdminAttributeDef[];
+  tags: string[];
 }
 
 export interface SupplierInfo {
@@ -63,13 +99,15 @@ export interface JewelryPiece {
   id: string;
   sku: string;
   name: string;
-  category: Exclude<JewelryCategory, 'All'> | string;
+  category: string;
   categoryId?: string;
   subcategoryId?: string;
   subcategoryName?: string;
   designNameId?: string;
   designName?: string;
   tags?: string[];
+  attributes?: Record<string, string>;
+  variants?: ProductVariantRow[];
   subtitle: string;
   /** Flagship retail price (also shown as suggested selling price for sellers) */
   price: number;

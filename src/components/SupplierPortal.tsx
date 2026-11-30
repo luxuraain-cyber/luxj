@@ -374,33 +374,35 @@ export function SupplierPortal({
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
-            <div className="flex items-center gap-2 bg-[#FFFBF9] border border-[#E0C2B5] px-3 py-1.5">
-              <label htmlFor="supplier-switcher" className="text-xs text-[#78523B] whitespace-nowrap">
-                Switch Business:
-              </label>
-              <select
-                id="supplier-switcher"
-                value={activeSupplier?.id ?? ''}
-                onChange={(e) => onSelectSupplier(e.target.value)}
-                className="text-xs font-medium text-[#522B14] bg-transparent focus:outline-none cursor-pointer"
-              >
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.businessName} (
-                    {s.status === 'pending_verification'
-                      ? 'Pending Verification'
-                      : s.status === 'paused'
-                        ? 'Paused'
-                        : s.status === 'rejected'
-                          ? 'Declined'
-                          : s.businessType === 'manufacturer'
-                            ? 'Manufacturer'
-                            : 'Wholesaler'}
-                    )
-                  </option>
-                ))}
-              </select>
-            </div>
+            {suppliers.length > 0 && (
+              <div className="flex items-center gap-2 bg-[#FFFBF9] border border-[#E0C2B5] px-3 py-1.5">
+                <label htmlFor="supplier-switcher" className="text-xs text-[#78523B] whitespace-nowrap">
+                  Switch Business:
+                </label>
+                <select
+                  id="supplier-switcher"
+                  value={activeSupplier?.id ?? ''}
+                  onChange={(e) => onSelectSupplier(e.target.value)}
+                  className="text-xs font-medium text-[#522B14] bg-transparent focus:outline-none cursor-pointer"
+                >
+                  {suppliers.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.businessName} (
+                      {s.status === 'pending_verification'
+                        ? 'Pending Verification'
+                        : s.status === 'paused'
+                          ? 'Paused'
+                          : s.status === 'rejected'
+                            ? 'Declined'
+                            : s.businessType === 'manufacturer'
+                              ? 'Manufacturer'
+                              : 'Wholesaler'}
+                      )
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <button
               type="button"
@@ -628,6 +630,27 @@ export function SupplierPortal({
                 </button>
               </div>
             </form>
+          </section>
+        )}
+
+        {!activeSupplier && !showRegisterPanel && (
+          <section className="bg-[#FFFBF9] border border-[#E4C8BC] p-10 text-center space-y-4">
+            <Factory className="w-8 h-8 text-[#8C5A2B] mx-auto" aria-hidden="true" />
+            <h2 className="font-display text-2xl font-medium text-[#522B14]">
+              No Manufacturers or Wholesalers Registered Yet
+            </h2>
+            <p className="text-sm text-[#6E4934] max-w-lg mx-auto">
+              Register your manufacturing unit or wholesale jewellery business to submit factory
+              pieces for Luxuraa Admin approval and reseller distribution.
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowRegisterPanel(true)}
+              className="inline-flex items-center gap-2 min-h-[44px] px-6 py-2.5 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer"
+            >
+              <Factory className="w-4 h-4" aria-hidden="true" />
+              <span>Register as Manufacturer / Wholesaler</span>
+            </button>
           </section>
         )}
 

@@ -14,6 +14,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Store,
+  Trash2,
   Truck,
   Upload,
   UserCheck,
@@ -21,13 +22,16 @@ import {
 } from 'lucide-react';
 import type {
   BankDetails,
+  CatalogTaxonomy,
   DamageClaim,
   DamageClaimStatus,
+  FinishName,
   FulfillmentStatus,
-  JewelryCategory,
   JewelryPiece,
+  MaterialSpec,
   PlatformOrder,
   PlatformSettings,
+  ProductVariantRow,
   ResellerAccount,
   SupplierAccount,
   SupplierSettlement,
@@ -129,6 +133,8 @@ interface AdminPortalProps {
   onRequestWithdrawal: (reseller: ResellerAccount, amount: number) => void;
   onPreviewBoutique: (slug: string) => void;
   onSaveSettings: (settings: PlatformSettings) => void;
+  taxonomy: CatalogTaxonomy;
+  onUpdateTaxonomy: (taxonomy: CatalogTaxonomy) => void;
   onResetDemoData: () => void;
 }
 
@@ -178,6 +184,8 @@ export function AdminPortal({
   onRequestWithdrawal,
   onPreviewBoutique,
   onSaveSettings,
+  taxonomy,
+  onUpdateTaxonomy,
   onResetDemoData,
 }: AdminPortalProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('orders');
@@ -206,15 +214,55 @@ export function AdminPortal({
   >({});
 
   // Add Wholesale Product Modal
+  const categoryNames = useMemo(
+    () => Object.keys(taxonomy.categories),
+    [taxonomy.categories]
+  );
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newSku, setNewSku] = useState('');
-  const [newCategory, setNewCategory] = useState<Exclude<JewelryCategory, 'All'>>('Necklaces');
+  const [newCategory, setNewCategory] = useState<string>(categoryNames[0] || 'Necklaces');
+  const [newSubcategory, setNewSubcategory] = useState<string>(
+    taxonomy.categories[categoryNames[0] || 'Necklaces']?.[0] || ''
+  );
+  const [isAddingCategory, setIsAddingCategory] = useState(false);
+  const [customCategoryInput, setCustomCategoryInput] = useState('');
+  const [isAddingSubcategory, setIsAddingSubcategory] = useState(false);
+  const [customSubcategoryInput, setCustomSubcategoryInput] = useState('');
+
   const [newSubtitle, setNewSubtitle] = useState('');
+  const [newDescription, setNewDescription] = useState('');
+  const [newEditionNote, setNewEditionNote] = useState('');
   const [newImage, setNewImage] = useState(STUDIO_IMAGE_PRESETS[0].url);
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
   const [uploadedFileName, setUploadedFileName] = useState('');
   const [isUploadingImage, setIsUploadingImage] = useState(false);
+
+  // Variants state
+  const [selectedFinishes, setSelectedFinishes] = useState<FinishName[]>(
+    STANDARD_FINISHES.map((f) => f.name)
+  );
+  const [newSizeLabel, setNewSizeLabel] = useState('Dimension');
+  const [selectedSizes, setSelectedSizes] = useState<string[]>(['One Size']);
+  const [customSizeInput, setCustomSizeInput] = useState('');
+  const [variantRows, setVariantRows] = useState<ProductVariantRow[]>([]);
+
+  // Attributes (Specs) state
+  const [productAttributes, setProductAttributes] = useState<Array<{name: string; value: string}>>(
+    () =>
+      taxonomy.attributes.map((attr) => ({
+        name: attr.name,
+        value: attr.options[0] || '',
+      }))
+  );
+  const [customAttrName, setCustomAttrName] = useState('');
+  const [customAttrValue, setCustomAttrValue] = useState('');
+
+  // Tags state
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [customTagInput, setCustomTagInput] = useState('');
+
+  const [selectedSupplierId, setSelectedSupplierId] = useState('');
   const [newWholesalerName, setNewWholesalerName] = useState('');
   const [newWholesalerCity, setNewWholesalerCity] = useState('');
   const [newWholesalerContact, setNewWholesalerContact] = useState('');
@@ -477,6 +525,192 @@ export function AdminPortal({
     }
   };
 
+  const handleAddInlineCategory = () => {
+    const clean = customCategoryInput.trim();
+    if (!clean) return;
+    if (!taxonomy.categories[clean]) {
+      onUpdateTaxonomy({
+        ...taxonomy,
+        categories: {
+          ...taxonomy.categories,
+          [clean]: [],
+        },
+      });
+    }
+    setNewCategory(clean);
+    setNewSubcategory(taxonomy.categories[clean]?.[0] || '');
+    setCustomCategoryInput('');
+    setIsAddingCategory(false);
+  };
+
+  const handleAddInlineSubcategory = () => {
+    const clean = customSubcategoryInput.trim();
+    if (!clean || !newCategory) return;
+    const currentSubs = taxonomy.categories[newCategory] ?? [];
+    if (!currentSubs.includes(clean)) {
+      onUpdateTaxonomy({
+        ...taxonomy,
+        categories: {
+          ...taxonomy.categories,
+          [newCategory]: [...currentSubs, clean],
+        },
+      });
+    }
+    setNewSubcategory(clean);
+    setCustomSubcategoryInput('');
+    setIsAddingSubcategory(false);
+  };
+
+  const handleToggleFinish = (finish: FinishName) => {
+    setSelectedFinishes((prev) => {
+      if (prev.includes(finish)) {
+        return prev.length > 1 ? prev.filter((f) => f !== finish) : prev;
+      }
+      return [...prev, finish];
+    });
+  };
+
+  const handleToggleSizeValue = (val: string) => {
+    setSelectedSizes((prev) => {
+      if (prev.includes(val)) {
+        return prev.length > 1 ? prev.filter((s) => s !== val) : prev;
+      }
+      return [...prev, val];
+    });
+  };
+
+  const handleAddCustomSizeValue = () => {
+    const clean = customSizeInput.trim();
+    if (!clean) return;
+    if (!selectedSizes.includes(clean)) {
+      setSelectedSizes((prev) => [...prev, clean]);
+    }
+    const sizeOption = taxonomy.variantOptions.find((o) =>
+      o.name.toLowerCase().includes('size')
+    );
+    if (sizeOption && !sizeOption.values.includes(clean)) {
+      onUpdateTaxonomy({
+        ...taxonomy,
+        variantOptions: taxonomy.variantOptions.map((o) =>
+          o.id === sizeOption.id ? {...o, values: [...o.values, clean]} : o
+        ),
+      });
+    }
+    setCustomSizeInput('');
+  };
+
+  const handleGenerateVariants = () => {
+    const baseSku = (newSku.trim() || 'LX-SKU').toUpperCase();
+    const finishesToUse =
+      selectedFinishes.length > 0 ? selectedFinishes : [STANDARD_FINISHES[0].name];
+    const sizesToUse = selectedSizes.length > 0 ? selectedSizes : ['One Size'];
+    const defaultStock = Math.max(1, Number(newStock) || 10);
+
+    const rows: ProductVariantRow[] = [];
+    finishesToUse.forEach((finish) => {
+      const finishMeta = STANDARD_FINISHES.find((f) => f.name === finish);
+      const shortFinish = finish.replace('18K ', '');
+      const skuFinishCode = shortFinish
+        .split(' ')
+        .map((w) => w[0])
+        .join('')
+        .toUpperCase();
+
+      sizesToUse.forEach((size) => {
+        const skuSizeCode = size.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6);
+        rows.push({
+          id: `var-${Date.now()}-${rows.length}-${Math.random().toString(36).slice(2, 6)}`,
+          sku: `${baseSku}-${skuFinishCode}${skuSizeCode ? `-${skuSizeCode}` : ''}`,
+          label: sizesToUse.length === 1 && size === 'One Size'
+            ? shortFinish
+            : `${shortFinish} · ${size}`,
+          finish,
+          size,
+          options: {
+            Finish: finish,
+            [newSizeLabel.trim() || 'Size']: size,
+          },
+          priceDelta: finishMeta?.priceDelta ?? 0,
+          stockCount: defaultStock,
+        });
+      });
+    });
+
+    setVariantRows(rows.slice(0, 24));
+  };
+
+  const handleAddEmptyVariantRow = () => {
+    const baseSku = (newSku.trim() || 'LX-SKU').toUpperCase();
+    const defaultFinish = selectedFinishes[0] ?? STANDARD_FINISHES[0].name;
+    const defaultSize = selectedSizes[0] ?? 'One Size';
+    setVariantRows((prev) => [
+      ...prev,
+      {
+        id: `var-${Date.now()}-${prev.length}`,
+        sku: `${baseSku}-V${prev.length + 1}`,
+        label: `${defaultFinish.replace('18K ', '')} · ${defaultSize}`,
+        finish: defaultFinish,
+        size: defaultSize,
+        options: {Finish: defaultFinish, [newSizeLabel.trim() || 'Size']: defaultSize},
+        priceDelta: 0,
+        stockCount: Math.max(1, Number(newStock) || 10),
+      },
+    ]);
+  };
+
+  const handleAddAttributeRow = () => {
+    const name = customAttrName.trim();
+    const value = customAttrValue.trim();
+    if (!name) return;
+    setProductAttributes((prev) => [...prev, {name, value}]);
+    const existingDef = taxonomy.attributes.find(
+      (a) => a.name.toLowerCase() === name.toLowerCase()
+    );
+    if (!existingDef) {
+      onUpdateTaxonomy({
+        ...taxonomy,
+        attributes: [
+          ...taxonomy.attributes,
+          {
+            id: `attr-${Date.now()}`,
+            name,
+            options: value ? [value] : [],
+          },
+        ],
+      });
+    } else if (value && !existingDef.options.includes(value)) {
+      onUpdateTaxonomy({
+        ...taxonomy,
+        attributes: taxonomy.attributes.map((a) =>
+          a.id === existingDef.id ? {...a, options: [...a.options, value]} : a
+        ),
+      });
+    }
+    setCustomAttrName('');
+    setCustomAttrValue('');
+  };
+
+  const handleToggleTag = (tag: string) => {
+    setSelectedTags((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+    );
+  };
+
+  const handleAddCustomTag = () => {
+    const clean = customTagInput.trim();
+    if (!clean) return;
+    if (!taxonomy.tags.includes(clean)) {
+      onUpdateTaxonomy({
+        ...taxonomy,
+        tags: [...taxonomy.tags, clean],
+      });
+    }
+    if (!selectedTags.includes(clean)) {
+      setSelectedTags((prev) => [...prev, clean]);
+    }
+    setCustomTagInput('');
+  };
+
   const handleCreateProduct = (e: FormEvent) => {
     e.preventDefault();
     if (isUploadingImage) {
@@ -488,10 +722,14 @@ export function AdminPortal({
     const delivery = Number(newDeliveryCharge);
     const basePrice = rawCost + adminCut + packing + delivery;
     const suggestedRetail = Number(newSuggestedRetail);
-    const stock = Number(newStock);
+    const baseStock = Math.max(0, Number(newStock) || 0);
+    const totalVariantStock =
+      variantRows.length > 0
+        ? variantRows.reduce((sum, v) => sum + Math.max(0, Number(v.stockCount) || 0), 0)
+        : baseStock;
 
-    if (!newName.trim() || !newSku.trim() || !newWholesalerName.trim()) {
-      setAddError('Please enter product name, SKU, and wholesaler name.');
+    if (!newName.trim() || !newSku.trim()) {
+      setAddError('Please enter jewellery name and SKU code.');
       return;
     }
     if (
@@ -509,39 +747,65 @@ export function AdminPortal({
     }
 
     const resolvedImage = uploadedImageUrl || newImage;
+    const chosenFinishes = STANDARD_FINISHES.filter((f) => selectedFinishes.includes(f.name));
+    const effectiveFinishes =
+      chosenFinishes.length > 0 ? chosenFinishes : [STANDARD_FINISHES[0]];
+    const effectiveSizes = selectedSizes.length > 0 ? selectedSizes : ['One Size'];
+
+    const cleanedAttributes: Record<string, string> = {};
+    const specsList: MaterialSpec[] = [];
+    productAttributes.forEach((attr) => {
+      const k = attr.name.trim();
+      const v = attr.value.trim();
+      if (k && v) {
+        cleanedAttributes[k] = v;
+        specsList.push({label: k, value: v});
+      }
+    });
+    if (specsList.length === 0) {
+      specsList.push({
+        label: 'Fulfillment',
+        value: `Packed & Shipped by ${BRAND_NAME} (Prepaid Only)`,
+      });
+    }
+
+    const matchedSupplier = suppliers.find((s) => s.id === selectedSupplierId);
+    const resolvedWholesalerName =
+      newWholesalerName.trim() || matchedSupplier?.businessName || `${BRAND_NAME} Direct Sourcing`;
 
     const created: JewelryPiece = {
       id: `wh-${Date.now()}`,
       sku: newSku.trim().toUpperCase(),
       name: newName.trim(),
-      category: newCategory,
+      category: newCategory.trim() || 'Necklaces',
+      subcategoryName: newSubcategory.trim() || undefined,
+      tags: selectedTags.length > 0 ? selectedTags : undefined,
+      attributes: Object.keys(cleanedAttributes).length > 0 ? cleanedAttributes : undefined,
+      variants: variantRows.length > 0 ? variantRows : undefined,
       subtitle:
         newSubtitle.trim() || `18K gold-vermeil creation listed on ${BRAND_NAME}`,
       price: Math.max(suggestedRetail || basePrice + 40, basePrice),
       resellerBasePrice: basePrice,
-      stockCount: Math.max(0, stock || 10),
+      stockCount: totalVariantStock,
       active: true,
       image: resolvedImage,
       imageAlt: `${newName.trim()} studio photograph`,
-      availability: stock > 0 ? 'In Stock · Delivery Included' : 'Restocking Soon',
-      description: `Curated jewellery listed by ${BRAND_NAME} Admin, plated in 3.0 microns of 18K gold vermeil over hypoallergenic recycled brass, packed in our signature blush velvet box with insured delivery included.`,
-      finishes: STANDARD_FINISHES,
-      sizes:
-        newCategory === 'Rings'
-          ? ['Size 6', 'Size 7', 'Size 8']
-          : newCategory === 'Necklaces'
-            ? ['16 in', '18 in']
-            : ['One Size'],
-      sizeLabel: newCategory === 'Rings' ? 'Ring Size (US)' : 'Dimension',
-      specs: [
-        {label: 'Gold Plating', value: '3.0 µm 18K Gold Vermeil'},
-        {label: 'Core Metal', value: 'Hypoallergenic Recycled Brass'},
-        {label: 'Fulfillment', value: `Packed & Shipped by ${BRAND_NAME} (Prepaid Only)`},
-      ],
+      availability: totalVariantStock > 0 ? 'In Stock · Delivery Included' : 'Restocking Soon',
+      editionNote: newEditionNote.trim() || undefined,
+      description:
+        newDescription.trim() ||
+        `Curated jewellery listed by ${BRAND_NAME} Admin, plated in 3.0 microns of 18K gold vermeil over hypoallergenic recycled brass, packed in our signature blush velvet box with insured delivery included.`,
+      finishes: effectiveFinishes,
+      sizes: effectiveSizes,
+      sizeLabel: newSizeLabel.trim() || (newCategory === 'Rings' ? 'Ring Size (US)' : 'Dimension'),
+      specs: specsList,
       supplier: {
-        wholesalerName: newWholesalerName.trim(),
-        wholesalerCity: newWholesalerCity.trim() || 'Mumbai',
-        wholesalerContact: newWholesalerContact.trim() || 'wholesale@supplier.com',
+        supplierId: matchedSupplier?.id,
+        businessType: matchedSupplier?.businessType,
+        wholesalerName: resolvedWholesalerName,
+        wholesalerCity: newWholesalerCity.trim() || matchedSupplier?.city || 'Mumbai',
+        wholesalerContact:
+          newWholesalerContact.trim() || matchedSupplier?.email || 'sourcing@luxuraa.in',
         rawWholesaleCost: rawCost,
         adminCommission: adminCut,
         packingCharge: packing,
@@ -554,9 +818,15 @@ export function AdminPortal({
     setNewName('');
     setNewSku('');
     setNewSubtitle('');
+    setNewDescription('');
+    setNewEditionNote('');
     setUploadedImageUrl(null);
     setUploadedFileName('');
     setIsUploadingImage(false);
+    setVariantRows([]);
+    setSelectedTags([]);
+    setCustomTagInput('');
+    setSelectedSupplierId('');
     setNewWholesalerName('');
     setNewWholesalerCity('');
     setNewWholesalerContact('');
@@ -1445,71 +1715,79 @@ export function AdminPortal({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE0D8]">
-                  {reviewedSuppliers.map((sup) => {
-                    const supProducts = products.filter(
-                      (p) =>
-                        p.supplier.supplierId === sup.id ||
-                        p.supplier.wholesalerName.toLowerCase() === sup.businessName.toLowerCase()
-                    );
-                    const supProductIds = new Set(supProducts.map((p) => p.id));
-                    const wholesaleEarned = orders.reduce((sum, ord) => {
-                      const matching = ord.items.filter(
-                        (item) =>
-                          item.supplierId === sup.id || supProductIds.has(item.productId)
+                  {reviewedSuppliers.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-8 px-6 text-center text-xs text-[#78523B]">
+                        No manufacturers or wholesalers registered yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    reviewedSuppliers.map((sup) => {
+                      const supProducts = products.filter(
+                        (p) =>
+                          p.supplier.supplierId === sup.id ||
+                          p.supplier.wholesalerName.toLowerCase() === sup.businessName.toLowerCase()
                       );
-                      return (
-                        sum +
-                        matching.reduce(
-                          (s, i) => s + i.unitRawWholesaleCost * i.quantity,
-                          0
-                        )
-                      );
-                    }, 0);
+                      const supProductIds = new Set(supProducts.map((p) => p.id));
+                      const wholesaleEarned = orders.reduce((sum, ord) => {
+                        const matching = ord.items.filter(
+                          (item) =>
+                            item.supplierId === sup.id || supProductIds.has(item.productId)
+                        );
+                        return (
+                          sum +
+                          matching.reduce(
+                            (s, i) => s + i.unitRawWholesaleCost * i.quantity,
+                            0
+                          )
+                        );
+                      }, 0);
 
-                    return (
-                      <tr key={sup.id}>
-                        <td className="py-3.5 px-6">
-                          <p className="font-medium text-[#522B14]">{sup.businessName}</p>
-                          <p className="text-xs text-[#8C5A2B] capitalize">
-                            {sup.businessType} · {sup.contactName}
-                          </p>
-                        </td>
-                        <td className="py-3.5 px-4 text-xs">
-                          <p className="text-[#522B14]">{sup.city}</p>
-                          <p className="text-[#78523B] tabular-nums">{sup.gstNumber}</p>
-                        </td>
-                        <td className="py-3.5 px-4 text-xs text-[#6E4934]">
-                          <p>{sup.bankDetails.bankName}</p>
-                          <p className="text-[#78523B] tabular-nums">
-                            {sup.bankDetails.accountNumber} ({sup.bankDetails.routingOrIfsc})
-                          </p>
-                        </td>
-                        <td className="py-3.5 px-4 text-right tabular-nums text-[#522B14]">
-                          {supProducts.length}
-                        </td>
-                        <td className="py-3.5 px-4 text-right tabular-nums font-medium text-[#522B14]">
-                          {formatCurrency(wholesaleEarned)}
-                        </td>
-                        <td className="py-3.5 px-6 text-right">
-                          <button
-                            type="button"
-                            onClick={() => onToggleSupplierStatus(sup.id)}
-                            className={`text-xs font-medium underline cursor-pointer ${
-                              sup.status === 'active'
-                                ? 'text-[#15803D]'
-                                : 'text-[#B45309]'
-                            }`}
-                          >
-                            {sup.status === 'active'
-                              ? 'Active (Pause)'
-                              : sup.status === 'pending_verification'
-                                ? 'Verify & Activate'
-                                : 'Paused (Activate)'}
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                      return (
+                        <tr key={sup.id}>
+                          <td className="py-3.5 px-6">
+                            <p className="font-medium text-[#522B14]">{sup.businessName}</p>
+                            <p className="text-xs text-[#8C5A2B] capitalize">
+                              {sup.businessType} · {sup.contactName}
+                            </p>
+                          </td>
+                          <td className="py-3.5 px-4 text-xs">
+                            <p className="text-[#522B14]">{sup.city}</p>
+                            <p className="text-[#78523B] tabular-nums">{sup.gstNumber}</p>
+                          </td>
+                          <td className="py-3.5 px-4 text-xs text-[#6E4934]">
+                            <p>{sup.bankDetails.bankName}</p>
+                            <p className="text-[#78523B] tabular-nums">
+                              {sup.bankDetails.accountNumber} ({sup.bankDetails.routingOrIfsc})
+                            </p>
+                          </td>
+                          <td className="py-3.5 px-4 text-right tabular-nums text-[#522B14]">
+                            {supProducts.length}
+                          </td>
+                          <td className="py-3.5 px-4 text-right tabular-nums font-medium text-[#522B14]">
+                            {formatCurrency(wholesaleEarned)}
+                          </td>
+                          <td className="py-3.5 px-6 text-right">
+                            <button
+                              type="button"
+                              onClick={() => onToggleSupplierStatus(sup.id)}
+                              className={`text-xs font-medium underline cursor-pointer ${
+                                sup.status === 'active'
+                                  ? 'text-[#15803D]'
+                                  : 'text-[#B45309]'
+                              }`}
+                            >
+                              {sup.status === 'active'
+                                ? 'Active (Pause)'
+                                : sup.status === 'pending_verification'
+                                  ? 'Verify & Activate'
+                                  : 'Paused (Activate)'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1722,7 +2000,29 @@ export function AdminPortal({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE0D8]">
-                  {approvedCatalogProducts.map((p) => {
+                  {approvedCatalogProducts.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-12 px-6 text-center space-y-3">
+                        <p className="font-display text-2xl text-[#522B14]">
+                          No jewellery products listed yet
+                        </p>
+                        <p className="text-xs text-[#78523B] max-w-md mx-auto">
+                          Add your first live product with Category, Sub-Category, Variants,
+                          Attributes, and Tags so it appears immediately on the storefront and
+                          reseller desks.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setIsAddModalOpen(true)}
+                          className="inline-flex items-center gap-2 min-h-[40px] px-5 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>List First Jewellery Piece</span>
+                        </button>
+                      </td>
+                    </tr>
+                  ) : (
+                    approvedCatalogProducts.map((p) => {
                     const draft = pricingDrafts[p.id] ?? {
                       rawWholesaleCost: String(p.supplier.rawWholesaleCost),
                       adminCommission: String(p.supplier.adminCommission),
@@ -1763,12 +2063,24 @@ export function AdminPortal({
                               />
                             </div>
                             <div className="min-w-0">
-                              <p className="font-medium text-[#522B14] truncate max-w-[200px]">
+                              <p className="font-medium text-[#522B14] truncate max-w-[220px]">
                                 {p.name}
                               </p>
-                              <p className="text-[11px] text-[#78523B] truncate max-w-[200px]">
+                              <p className="text-[11px] text-[#8C5A2B] truncate max-w-[220px]">
+                                {p.category}
+                                {p.subcategoryName ? ` › ${p.subcategoryName}` : ''}
+                                {p.variants && p.variants.length > 0
+                                  ? ` · ${p.variants.length} variants`
+                                  : ''}
+                              </p>
+                              <p className="text-[11px] text-[#78523B] truncate max-w-[220px]">
                                 {p.sku} · {p.supplier.wholesalerName} ({p.supplier.wholesalerCity})
                               </p>
+                              {p.tags && p.tags.length > 0 && (
+                                <p className="text-[10px] text-[#78523B] truncate max-w-[220px] mt-0.5">
+                                  Tags: {p.tags.join(', ')}
+                                </p>
+                              )}
                             </div>
                           </div>
                         </td>
@@ -1873,7 +2185,8 @@ export function AdminPortal({
                         </td>
                       </tr>
                     );
-                  })}
+                  })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -2104,7 +2417,14 @@ export function AdminPortal({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE0D8]">
-                  {suppliers
+                  {suppliers.filter((s) => s.status === 'active').length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-8 px-6 text-center text-xs text-[#78523B]">
+                        No active manufacturers or wholesalers yet.
+                      </td>
+                    </tr>
+                  ) : (
+                  suppliers
                     .filter((s) => s.status === 'active')
                     .map((sup) => {
                       const supProductIds = new Set(
@@ -2190,7 +2510,8 @@ export function AdminPortal({
                           </td>
                         </tr>
                       );
-                    })}
+                    })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -2520,10 +2841,10 @@ export function AdminPortal({
 
               <div className="lg:col-span-5 bg-[#FFFBF9] border border-[#E4C8BC] p-6 flex flex-col justify-between gap-4">
                 <div className="space-y-2">
-                  <h3 className="text-sm font-medium text-[#522B14]">Reset Demo Workspace</h3>
+                  <h3 className="text-sm font-medium text-[#522B14]">Clear Workspace Data</h3>
                   <p className="text-xs text-[#78523B] leading-relaxed">
-                    Restore the default {BRAND_NAME} catalogue, sample reseller stores, orders, and
-                    Monday payout records.
+                    Clear locally cached products, orders, and payouts while keeping Catu&apos;s
+                    Jewellery and your default category taxonomy ready for fresh listings.
                   </p>
                 </div>
                 <button
@@ -2532,7 +2853,7 @@ export function AdminPortal({
                   className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 py-2 text-xs font-medium border border-[#DFC1B4] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reset Sample Data</span>
+                  <span>Clear Local Data</span>
                 </button>
               </div>
             </div>
@@ -2540,7 +2861,7 @@ export function AdminPortal({
         )}
       </div>
 
-      {/* LIST NEW JEWELLERY MODAL WITH COST + CUT + PACKING + DELIVERY BREAKDOWN */}
+      {/* LIST NEW JEWELLERY MODAL WITH CATEGORY, SUB-CATEGORY, VARIANTS, ATTRIBUTES, TAGS & PRICING */}
       {isAddModalOpen && (
         <div
           role="dialog"
@@ -2550,17 +2871,16 @@ export function AdminPortal({
           onClick={() => setIsAddModalOpen(false)}
         >
           <div
-            className="w-full max-w-2xl bg-[#FFFBF9] border border-[#E4C8BC] shadow-2xl my-auto max-h-[92vh] overflow-y-auto"
+            className="w-full max-w-3xl bg-[#FFFBF9] border border-[#E4C8BC] shadow-2xl my-auto max-h-[92vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-6 py-4 bg-[#FDF5F2] border-b border-[#E4C8BC] flex items-center justify-between">
+            <div className="sticky top-0 z-10 px-6 py-4 bg-[#FDF5F2] border-b border-[#E4C8BC] flex items-center justify-between">
               <div>
                 <h2 id="add-jewel-title" className="font-display text-2xl font-medium text-[#522B14]">
                   List New Jewellery Piece
                 </h2>
                 <p className="text-xs text-[#78523B]">
-                  Add your cost, commission cut, packing & delivery charges to auto-set the
-                  reseller base price.
+                  Configure Category, Sub-Category, Variants, Attributes, Tags &amp; Admin Pricing.
                 </p>
               </div>
               <button
@@ -2573,17 +2893,18 @@ export function AdminPortal({
               </button>
             </div>
 
-            <form onSubmit={handleCreateProduct} className="p-6 space-y-5">
+            <form onSubmit={handleCreateProduct} className="p-6 space-y-6">
               {addError && (
                 <div className="p-3 text-xs text-[#7A231E] bg-[#FDECEA] border border-[#E5A9A4]">
                   {addError}
                 </div>
               )}
 
+              {/* 1. Core Identity */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="sm:col-span-2">
                   <label htmlFor="wh-name" className="block text-xs text-[#78523B] mb-1">
-                    Jewellery Name
+                    Jewellery Name *
                   </label>
                   <input
                     id="wh-name"
@@ -2597,7 +2918,7 @@ export function AdminPortal({
                 </div>
                 <div>
                   <label htmlFor="wh-sku" className="block text-xs text-[#78523B] mb-1">
-                    SKU Code
+                    SKU Code *
                   </label>
                   <input
                     id="wh-sku"
@@ -2611,117 +2932,619 @@ export function AdminPortal({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="wh-cat" className="block text-xs text-[#78523B] mb-1">
-                    Category
-                  </label>
-                  <select
-                    id="wh-cat"
-                    value={newCategory}
-                    onChange={(e) =>
-                      setNewCategory(e.target.value as Exclude<JewelryCategory, 'All'>)
-                    }
-                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
-                  >
-                    <option value="Necklaces">Necklaces</option>
-                    <option value="Earrings">Earrings</option>
-                    <option value="Bracelets">Bracelets</option>
-                    <option value="Rings">Rings</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="wh-img" className="block text-xs text-[#78523B] mb-1">
-                    Studio Photograph Preset
-                  </label>
-                  <select
-                    id="wh-img"
-                    value={newImage}
-                    onChange={(e) => {
-                      setNewImage(e.target.value);
-                      setUploadedImageUrl(null);
-                      setUploadedFileName('');
-                    }}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
-                  >
-                    {STUDIO_IMAGE_PRESETS.map((img) => (
-                      <option key={img.url} value={img.url}>
-                        {img.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Upload Jewellery Photograph + Live Preview */}
-              <div className="flex flex-col sm:flex-row sm:items-center gap-4 p-3.5 bg-[#FDF5F2] border border-[#E4C8BC]">
-                <div className="w-20 h-20 shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#DFC1B4]">
-                  <ResilientImage
-                    key={uploadedImageUrl || newImage}
-                    src={uploadedImageUrl || newImage}
-                    alt={newName.trim() || 'Jewellery preview'}
-                    title={newName.trim() || BRAND_NAME}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="flex-1 min-w-0 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs font-medium text-[#522B14]">
-                      Upload Jewellery Photo
-                    </p>
-                    <span className="text-[11px] text-[#78523B]">
-                      {uploadedImageUrl ? 'Custom photo selected' : 'Using studio preset'}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <label className="inline-flex items-center justify-center gap-2 min-h-[38px] px-4 py-1.5 text-xs font-medium border border-[#DFC1B4] bg-[#FFFDFC] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer">
-                      <Upload className="w-3.5 h-3.5 text-[#8C5A2B]" />
-                      <span className="truncate max-w-[210px]">
-                        {isUploadingImage
-                          ? 'Uploading photo...'
-                          : uploadedFileName || 'Choose Image (JPG, PNG, WebP)'}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        onChange={handleAdminImageUpload}
-                        className="sr-only"
-                      />
-                    </label>
-                    {uploadedImageUrl && (
+              {/* 2. Category & Sub-Category with Inline Add */}
+              <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-4 space-y-3">
+                <p className="text-xs font-medium text-[#522B14]">Category &amp; Sub-Category</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="wh-cat" className="block text-[11px] text-[#78523B]">
+                        Category
+                      </label>
                       <button
                         type="button"
-                        onClick={() => {
-                          setUploadedImageUrl(null);
-                          setUploadedFileName('');
-                        }}
-                        className="min-h-[38px] px-3 py-1.5 text-xs text-[#7A231E] hover:underline cursor-pointer"
+                        onClick={() => setIsAddingCategory((prev) => !prev)}
+                        className="text-[11px] font-medium text-[#8C5A2B] hover:text-[#522B14] underline cursor-pointer"
                       >
-                        Remove
+                        {isAddingCategory ? 'Cancel' : '+ Add Category'}
                       </button>
+                    </div>
+                    <select
+                      id="wh-cat"
+                      value={newCategory}
+                      onChange={(e) => {
+                        const nextCat = e.target.value;
+                        setNewCategory(nextCat);
+                        setNewSubcategory(taxonomy.categories[nextCat]?.[0] || '');
+                        if (nextCat === 'Rings') {
+                          setNewSizeLabel('Ring Size (US)');
+                        } else if (nextCat === 'Necklaces') {
+                          setNewSizeLabel('Chain Length');
+                        } else {
+                          setNewSizeLabel('Dimension');
+                        }
+                      }}
+                      className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                    >
+                      {categoryNames.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                    {isAddingCategory && (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={customCategoryInput}
+                          onChange={(e) => setCustomCategoryInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddInlineCategory();
+                            }
+                          }}
+                          placeholder="New category (e.g. Anklets)"
+                          className="flex-1 min-h-[34px] px-2.5 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddInlineCategory}
+                          className="min-h-[34px] px-3 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer"
+                        >
+                          Add
+                        </button>
+                      </div>
                     )}
                   </div>
-                  <p className="text-[11px] text-[#78523B]">
-                    Upload your own product photograph (up to 5 MB) or pick a studio preset above.
-                  </p>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="wh-subcat" className="block text-[11px] text-[#78523B]">
+                        Sub-Category
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setIsAddingSubcategory((prev) => !prev)}
+                        className="text-[11px] font-medium text-[#8C5A2B] hover:text-[#522B14] underline cursor-pointer"
+                      >
+                        {isAddingSubcategory ? 'Cancel' : '+ Add Sub-Category'}
+                      </button>
+                    </div>
+                    <select
+                      id="wh-subcat"
+                      value={newSubcategory}
+                      onChange={(e) => setNewSubcategory(e.target.value)}
+                      className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                    >
+                      <option value="">General / All {newCategory}</option>
+                      {(taxonomy.categories[newCategory] ?? []).map((sub) => (
+                        <option key={sub} value={sub}>
+                          {sub}
+                        </option>
+                      ))}
+                    </select>
+                    {isAddingSubcategory && (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={customSubcategoryInput}
+                          onChange={(e) => setCustomSubcategoryInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddInlineSubcategory();
+                            }
+                          }}
+                          placeholder={`New sub-category under ${newCategory}`}
+                          className="flex-1 min-h-[34px] px-2.5 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddInlineSubcategory}
+                          className="min-h-[34px] px-3 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 
-              <div>
-                <label htmlFor="wh-sub" className="block text-xs text-[#78523B] mb-1">
-                  Short Subtitle
-                </label>
-                <input
-                  id="wh-sub"
-                  type="text"
-                  value={newSubtitle}
-                  onChange={(e) => setNewSubtitle(e.target.value)}
-                  placeholder="3.0 µm 18K gold vermeil with hand-set AAA zirconia"
-                  className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
-                />
+              {/* 3. Studio Preset & Image Upload */}
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="wh-img" className="block text-xs text-[#78523B] mb-1">
+                      Studio Photograph Preset
+                    </label>
+                    <select
+                      id="wh-img"
+                      value={newImage}
+                      onChange={(e) => {
+                        setNewImage(e.target.value);
+                        setUploadedImageUrl(null);
+                        setUploadedFileName('');
+                      }}
+                      className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                    >
+                      {STUDIO_IMAGE_PRESETS.map((img) => (
+                        <option key={img.url} value={img.url}>
+                          {img.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="wh-edition" className="block text-xs text-[#78523B] mb-1">
+                      Edition Badge (Optional)
+                    </label>
+                    <input
+                      id="wh-edition"
+                      type="text"
+                      value={newEditionNote}
+                      onChange={(e) => setNewEditionNote(e.target.value)}
+                      placeholder="e.g. Signature Edition"
+                      className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                    />
+                  </div>
+                </div>
+
+                {/* Upload Jewellery Photograph + Live Preview */}
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4 p-3.5 bg-[#FDF5F2] border border-[#E4C8BC]">
+                  <div className="w-20 h-20 shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#DFC1B4]">
+                    <ResilientImage
+                      key={uploadedImageUrl || newImage}
+                      src={uploadedImageUrl || newImage}
+                      alt={newName.trim() || 'Jewellery preview'}
+                      title={newName.trim() || BRAND_NAME}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-[#522B14]">
+                        Upload Jewellery Photo
+                      </p>
+                      <span className="text-[11px] text-[#78523B]">
+                        {uploadedImageUrl ? 'Custom photo selected' : 'Using studio preset'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <label className="inline-flex items-center justify-center gap-2 min-h-[38px] px-4 py-1.5 text-xs font-medium border border-[#DFC1B4] bg-[#FFFDFC] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer">
+                        <Upload className="w-3.5 h-3.5 text-[#8C5A2B]" />
+                        <span className="truncate max-w-[210px]">
+                          {isUploadingImage
+                            ? 'Uploading photo...'
+                            : uploadedFileName || 'Choose Image (JPG, PNG, WebP)'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={handleAdminImageUpload}
+                          className="sr-only"
+                        />
+                      </label>
+                      {uploadedImageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUploadedImageUrl(null);
+                            setUploadedFileName('');
+                          }}
+                          className="min-h-[38px] px-3 py-1.5 text-xs text-[#7A231E] hover:underline cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[#78523B]">
+                      Upload your own product photograph (up to 5 MB) or pick a studio preset above.
+                    </p>
+                  </div>
+                </div>
               </div>
 
-              {/* Explicit Admin Cost + Cut + Packing + Delivery Breakdown */}
+              {/* 4. Subtitle & Description */}
+              <div className="space-y-3">
+                <div>
+                  <label htmlFor="wh-sub" className="block text-xs text-[#78523B] mb-1">
+                    Short Subtitle
+                  </label>
+                  <input
+                    id="wh-sub"
+                    type="text"
+                    value={newSubtitle}
+                    onChange={(e) => setNewSubtitle(e.target.value)}
+                    placeholder="3.0 µm 18K gold vermeil with hand-set AAA zirconia"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="wh-desc" className="block text-xs text-[#78523B] mb-1">
+                    Full Product Description (Optional)
+                  </label>
+                  <textarea
+                    id="wh-desc"
+                    rows={2}
+                    value={newDescription}
+                    onChange={(e) => setNewDescription(e.target.value)}
+                    placeholder="Describe craftsmanship, stone cut, clasp style, and care highlights..."
+                    className="w-full px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                </div>
+              </div>
+
+              {/* 5. Variants (Finishes, Sizes & Optional SKU/Stock Matrix) */}
+              <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-medium text-[#522B14]">
+                      Variants (Plating Finishes, Sizes &amp; Variant SKUs)
+                    </p>
+                    <p className="text-[11px] text-[#78523B]">
+                      Choose available finishes &amp; sizes, or generate individual variant rows
+                      with custom SKUs, +₹ price deltas, and stock.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleGenerateVariants}
+                      className="min-h-[32px] px-3 text-[11px] font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer"
+                    >
+                      Generate Combinations
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAddEmptyVariantRow}
+                      className="min-h-[32px] px-3 text-[11px] font-medium border border-[#DFC1B4] bg-[#FFFDFC] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer"
+                    >
+                      + Add Variant Row
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <span className="block text-[11px] text-[#78523B]">Plating Finishes</span>
+                  <div className="flex flex-wrap gap-2">
+                    {STANDARD_FINISHES.map((fin) => {
+                      const active = selectedFinishes.includes(fin.name);
+                      return (
+                        <button
+                          key={fin.name}
+                          type="button"
+                          onClick={() => handleToggleFinish(fin.name)}
+                          className={`inline-flex items-center gap-2 min-h-[34px] px-3 py-1 text-xs border cursor-pointer ${
+                            active
+                              ? 'border-[#8C5A2B] bg-[#F8E6DF] text-[#522B14] font-medium'
+                              : 'border-[#DFC1B4] bg-[#FFFDFC] text-[#78523B]'
+                          }`}
+                        >
+                          <span
+                            className="w-3 h-3 rounded-full border border-[#522B14]/25"
+                            style={{backgroundColor: fin.swatchHex}}
+                          />
+                          <span>{fin.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label htmlFor="wh-sizelabel" className="block text-[11px] text-[#78523B] mb-1">
+                      Dimension / Size Label
+                    </label>
+                    <input
+                      id="wh-sizelabel"
+                      type="text"
+                      value={newSizeLabel}
+                      onChange={(e) => setNewSizeLabel(e.target.value)}
+                      placeholder="e.g. Ring Size (US)"
+                      className="w-full min-h-[36px] px-2.5 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={customSizeInput}
+                      onChange={(e) => setCustomSizeInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddCustomSizeValue();
+                        }
+                      }}
+                      placeholder="Add custom size / color (e.g. 2.6, 20 in, Emerald)"
+                      className="flex-1 min-h-[36px] px-2.5 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddCustomSizeValue}
+                      className="min-h-[36px] px-3 text-xs font-medium border border-[#DFC1B4] bg-[#FFFDFC] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer"
+                    >
+                      Add Value
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {Array.from(
+                    new Set([
+                      ...(taxonomy.variantOptions.find((o) =>
+                        o.name.toLowerCase().includes('size')
+                      )?.values ?? ['One Size', '16 in', '18 in']),
+                      ...selectedSizes,
+                    ])
+                  ).map((sz) => {
+                    const active = selectedSizes.includes(sz);
+                    return (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => handleToggleSizeValue(sz)}
+                        className={`min-h-[30px] px-2.5 text-[11px] border cursor-pointer ${
+                          active
+                            ? 'border-[#8C5A2B] bg-[#F8E6DF] text-[#522B14] font-medium'
+                            : 'border-[#DFC1B4] bg-[#FFFDFC] text-[#78523B]'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {variantRows.length > 0 && (
+                  <div className="border border-[#DFC1B4] bg-[#FFFDFC] overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-[#FDF5F2] border-b border-[#E4C8BC] text-[11px] text-[#78523B]">
+                          <th className="py-2 px-2.5 font-medium">Variant Label</th>
+                          <th className="py-2 px-2 font-medium">Variant SKU</th>
+                          <th className="py-2 px-2 font-medium text-right">+₹ Delta</th>
+                          <th className="py-2 px-2 font-medium text-right">Stock</th>
+                          <th className="py-2 px-2 font-medium text-center">Remove</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#EFE0D8]">
+                        {variantRows.map((row) => (
+                          <tr key={row.id}>
+                            <td className="py-1.5 px-2">
+                              <input
+                                type="text"
+                                value={row.label}
+                                onChange={(e) =>
+                                  setVariantRows((prev) =>
+                                    prev.map((v) =>
+                                      v.id === row.id ? {...v, label: e.target.value} : v
+                                    )
+                                  )
+                                }
+                                className="w-full min-h-[30px] px-2 bg-[#FFFBF9] border border-[#E4C8BC] text-[#522B14]"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <input
+                                type="text"
+                                value={row.sku}
+                                onChange={(e) =>
+                                  setVariantRows((prev) =>
+                                    prev.map((v) =>
+                                      v.id === row.id
+                                        ? {...v, sku: e.target.value.toUpperCase()}
+                                        : v
+                                    )
+                                  )
+                                }
+                                className="w-32 min-h-[30px] px-2 bg-[#FFFBF9] border border-[#E4C8BC] text-[#522B14] tabular-nums"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2 text-right">
+                              <input
+                                type="number"
+                                min={0}
+                                value={row.priceDelta}
+                                onChange={(e) =>
+                                  setVariantRows((prev) =>
+                                    prev.map((v) =>
+                                      v.id === row.id
+                                        ? {...v, priceDelta: Number(e.target.value) || 0}
+                                        : v
+                                    )
+                                  )
+                                }
+                                className="w-20 min-h-[30px] px-2 text-right bg-[#FFFBF9] border border-[#E4C8BC] text-[#522B14] tabular-nums"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2 text-right">
+                              <input
+                                type="number"
+                                min={0}
+                                value={row.stockCount}
+                                onChange={(e) =>
+                                  setVariantRows((prev) =>
+                                    prev.map((v) =>
+                                      v.id === row.id
+                                        ? {...v, stockCount: Math.max(0, Number(e.target.value) || 0)}
+                                        : v
+                                    )
+                                  )
+                                }
+                                className="w-16 min-h-[30px] px-2 text-right bg-[#FFFBF9] border border-[#E4C8BC] text-[#522B14] tabular-nums"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setVariantRows((prev) => prev.filter((v) => v.id !== row.id))
+                                }
+                                aria-label={`Remove variant ${row.label}`}
+                                className="p-1 text-[#7A231E] hover:text-[#522B14] cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* 6. Attributes (Gemological & Material Specs) */}
+              <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-4 space-y-3">
+                <p className="text-xs font-medium text-[#522B14]">
+                  Product Attributes (Shown in Gemological &amp; Plating Specs)
+                </p>
+                <div className="space-y-2">
+                  {productAttributes.map((attr, idx) => {
+                    const attrDef = taxonomy.attributes.find(
+                      (a) => a.name.toLowerCase() === attr.name.toLowerCase()
+                    );
+                    const datalistId = `attr-opts-${idx}`;
+                    return (
+                      <div key={`${attr.name}-${idx}`} className="grid grid-cols-12 gap-2 items-center">
+                        <input
+                          type="text"
+                          value={attr.name}
+                          onChange={(e) =>
+                            setProductAttributes((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? {...item, name: e.target.value} : item
+                              )
+                            )
+                          }
+                          placeholder="Attribute name"
+                          className="col-span-5 min-h-[34px] px-2.5 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                        />
+                        <div className="col-span-6">
+                          <input
+                            type="text"
+                            list={attrDef ? datalistId : undefined}
+                            value={attr.value}
+                            onChange={(e) =>
+                              setProductAttributes((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? {...item, value: e.target.value} : item
+                                )
+                              )
+                            }
+                            placeholder="Attribute value"
+                            className="w-full min-h-[34px] px-2.5 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                          />
+                          {attrDef && (
+                            <datalist id={datalistId}>
+                              {attrDef.options.map((opt) => (
+                                <option key={opt} value={opt} />
+                              ))}
+                            </datalist>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProductAttributes((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          aria-label={`Remove attribute ${attr.name}`}
+                          className="col-span-1 min-h-[34px] inline-flex items-center justify-center text-[#7A231E] hover:text-[#522B14] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="grid grid-cols-12 gap-2 pt-2 border-t border-[#E4C8BC]">
+                  <input
+                    type="text"
+                    value={customAttrName}
+                    onChange={(e) => setCustomAttrName(e.target.value)}
+                    placeholder="New attribute (e.g. Clasp Type)"
+                    className="col-span-5 min-h-[34px] px-2.5 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                  <input
+                    type="text"
+                    value={customAttrValue}
+                    onChange={(e) => setCustomAttrValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddAttributeRow();
+                      }
+                    }}
+                    placeholder="Value (e.g. Box Clasp with Safety Lock)"
+                    className="col-span-5 min-h-[34px] px-2.5 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddAttributeRow}
+                    className="col-span-2 min-h-[34px] px-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer"
+                  >
+                    + Add
+                  </button>
+                </div>
+              </div>
+
+              {/* 7. Product Tags */}
+              <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-[#522B14]">
+                    Product Tags ({selectedTags.length} selected)
+                  </p>
+                  <span className="text-[11px] text-[#78523B]">
+                    Searchable on storefront &amp; shown on product page
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {taxonomy.tags.map((tag) => {
+                    const active = selectedTags.includes(tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => handleToggleTag(tag)}
+                        className={`min-h-[30px] px-3 text-xs border cursor-pointer ${
+                          active
+                            ? 'border-[#8C5A2B] bg-[#5A3118] text-[#FFFBF9] font-medium'
+                            : 'border-[#DFC1B4] bg-[#FFFDFC] text-[#522B14] hover:border-[#8C5A2B]'
+                        }`}
+                      >
+                        {active ? `✓ ${tag}` : tag}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-2 pt-1">
+                  <input
+                    type="text"
+                    value={customTagInput}
+                    onChange={(e) => setCustomTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCustomTag();
+                      }
+                    }}
+                    placeholder="Add custom tag (e.g. Tarnish Free, Temple Craft)..."
+                    className="flex-1 min-h-[34px] px-2.5 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCustomTag}
+                    className="min-h-[34px] px-3 text-xs font-medium border border-[#DFC1B4] bg-[#FFFDFC] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer"
+                  >
+                    Add Tag
+                  </button>
+                </div>
+              </div>
+
+              {/* 8. Explicit Admin Cost + Cut + Packing + Delivery Breakdown */}
               <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-4 space-y-4">
                 <p className="text-xs font-medium text-[#522B14]">
                   Admin Pricing Breakdown (Private — Auto-Calculates Reseller Base Price)
@@ -2802,67 +3625,108 @@ export function AdminPortal({
                       min={computedNewBasePrice}
                       value={newSuggestedRetail}
                       onChange={(e) => setNewSuggestedRetail(e.target.value)}
-                      className="w-20 min-h-[34px] px-2 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                      className="w-24 min-h-[34px] px-2 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
                     />
                     <label htmlFor="wh-stock" className="text-[#78523B]">
-                      Stock:
+                      {variantRows.length > 0 ? 'Variant Stock Sum:' : 'Stock:'}
+                    </label>
+                    {variantRows.length > 0 ? (
+                      <span className="font-medium text-[#522B14]">
+                        {variantRows.reduce(
+                          (sum, v) => sum + Math.max(0, Number(v.stockCount) || 0),
+                          0
+                        )}
+                      </span>
+                    ) : (
+                      <input
+                        id="wh-stock"
+                        type="number"
+                        min={0}
+                        value={newStock}
+                        onChange={(e) => setNewStock(e.target.value)}
+                        className="w-16 min-h-[34px] px-2 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* 9. Wholesaler / Supplier Details (Optional Quick-Pick + Manual Entry) */}
+              <div className="space-y-3">
+                {suppliers.length > 0 && (
+                  <div>
+                    <label htmlFor="wh-sup-pick" className="block text-xs text-[#78523B] mb-1">
+                      Quick-Fill from Registered Manufacturer / Wholesaler (Optional)
+                    </label>
+                    <select
+                      id="wh-sup-pick"
+                      value={selectedSupplierId}
+                      onChange={(e) => {
+                        const supId = e.target.value;
+                        setSelectedSupplierId(supId);
+                        const sup = suppliers.find((s) => s.id === supId);
+                        if (sup) {
+                          setNewWholesalerName(sup.businessName);
+                          setNewWholesalerCity(sup.city);
+                          setNewWholesalerContact(sup.email || sup.phone);
+                        }
+                      }}
+                      className="w-full min-h-[38px] px-3 py-1.5 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                    >
+                      <option value="">Manual entry / Luxuraa Direct Sourcing</option>
+                      {suppliers.map((sup) => (
+                        <option key={sup.id} value={sup.id}>
+                          {sup.businessName} ({sup.city} · {sup.businessType})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label htmlFor="wh-sup" className="block text-xs text-[#78523B] mb-1">
+                      Wholesaler Name (Private)
                     </label>
                     <input
-                      id="wh-stock"
-                      type="number"
-                      min={1}
-                      value={newStock}
-                      onChange={(e) => setNewStock(e.target.value)}
-                      className="w-16 min-h-[34px] px-2 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                      id="wh-sup"
+                      type="text"
+                      value={newWholesalerName}
+                      onChange={(e) => setNewWholesalerName(e.target.value)}
+                      placeholder="Luxuraa Direct Sourcing"
+                      className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="wh-city" className="block text-xs text-[#78523B] mb-1">
+                      City
+                    </label>
+                    <input
+                      id="wh-city"
+                      type="text"
+                      value={newWholesalerCity}
+                      onChange={(e) => setNewWholesalerCity(e.target.value)}
+                      placeholder="Mumbai"
+                      className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="wh-contact" className="block text-xs text-[#78523B] mb-1">
+                      Wholesaler Contact
+                    </label>
+                    <input
+                      id="wh-contact"
+                      type="text"
+                      value={newWholesalerContact}
+                      onChange={(e) => setNewWholesalerContact(e.target.value)}
+                      placeholder="sourcing@luxuraa.in"
+                      className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
                     />
                   </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label htmlFor="wh-sup" className="block text-xs text-[#78523B] mb-1">
-                    Wholesaler Name (Private)
-                  </label>
-                  <input
-                    id="wh-sup"
-                    type="text"
-                    required
-                    value={newWholesalerName}
-                    onChange={(e) => setNewWholesalerName(e.target.value)}
-                    placeholder="Jaipur Vermeil House"
-                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="wh-city" className="block text-xs text-[#78523B] mb-1">
-                    City
-                  </label>
-                  <input
-                    id="wh-city"
-                    type="text"
-                    value={newWholesalerCity}
-                    onChange={(e) => setNewWholesalerCity(e.target.value)}
-                    placeholder="Jaipur"
-                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="wh-contact" className="block text-xs text-[#78523B] mb-1">
-                    Wholesaler Contact
-                  </label>
-                  <input
-                    id="wh-contact"
-                    type="text"
-                    value={newWholesalerContact}
-                    onChange={(e) => setNewWholesalerContact(e.target.value)}
-                    placeholder="trade@jaipurvermeil.in"
-                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-3 pt-2">
+              <div className="flex justify-end gap-3 pt-2 border-t border-[#EFE0D8]">
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(false)}

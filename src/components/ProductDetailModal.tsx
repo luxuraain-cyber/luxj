@@ -1,7 +1,7 @@
 import {useEffect, useState} from 'react';
 import {Check, Heart, ZoomIn, ZoomOut, X} from 'lucide-react';
-import type {FinishName, JewelryPiece} from '../types';
-import {BRAND_NAME} from '../data/catalog';
+import type {FinishName, JewelryPiece, ProductVariantRow} from '../types';
+import {BRAND_NAME, STANDARD_FINISHES} from '../data/catalog';
 import {formatCurrency} from '../utils/finance';
 import {ResilientImage} from './ResilientImage';
 
@@ -28,6 +28,7 @@ export function ProductDetailModal({
 }: ProductDetailModalProps) {
   const [selectedFinish, setSelectedFinish] = useState<FinishName>('18K Champagne Gold');
   const [selectedSize, setSelectedSize] = useState<string>('');
+  const [selectedVariantId, setSelectedVariantId] = useState<string>('');
   const [engravingNote, setEngravingNote] = useState('');
   const [isZoomed, setIsZoomed] = useState(false);
   const [activeTab, setActiveTab] = useState<'specs' | 'care'>('specs');
@@ -35,8 +36,12 @@ export function ProductDetailModal({
 
   useEffect(() => {
     if (!piece) return;
-    setSelectedFinish(piece.finishes[0].name);
-    setSelectedSize(piece.sizes[0]);
+    const safeFinishes = piece.finishes.length > 0 ? piece.finishes : STANDARD_FINISHES;
+    const safeSizes = piece.sizes.length > 0 ? piece.sizes : ['One Size'];
+    const firstVariant = piece.variants?.[0];
+    setSelectedFinish(firstVariant?.finish ?? safeFinishes[0].name);
+    setSelectedSize(firstVariant?.size ?? safeSizes[0]);
+    setSelectedVariantId(firstVariant?.id ?? '');
     setEngravingNote('');
     setIsZoomed(false);
     setActiveTab('specs');
@@ -54,9 +59,16 @@ export function ProductDetailModal({
 
   if (!piece) return null;
 
+  const safeFinishes = piece.finishes.length > 0 ? piece.finishes : STANDARD_FINISHES;
+  const safeSizes = piece.sizes.length > 0 ? piece.sizes : ['One Size'];
+  const activeVariant: ProductVariantRow | undefined = piece.variants?.find(
+    (v) => v.id === selectedVariantId
+  );
   const activeFinishObj =
-    piece.finishes.find((f) => f.name === selectedFinish) ?? piece.finishes[0];
-  const computedPrice = piece.price + activeFinishObj.priceDelta;
+    safeFinishes.find((f) => f.name === selectedFinish) ?? safeFinishes[0];
+  const computedPrice = activeVariant
+    ? piece.price + activeVariant.priceDelta
+    : piece.price + activeFinishObj.priceDelta;
 
   const handleAcquire = () => {
     onAddToCart(
@@ -84,10 +96,16 @@ export function ProductDetailModal({
       >
         {/* Top bar inside PDP */}
         <div className="sticky top-0 z-20 flex items-center justify-between px-6 lg:px-10 py-4 bg-[#FDF5F2]/95 backdrop-blur-md border-b border-[#E4C8BC]">
-          <div className="flex items-center gap-2 text-xs text-[#78523B]">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#78523B]">
             <span>{piece.category}</span>
+            {piece.subcategoryName && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{piece.subcategoryName}</span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
-            <span className="tabular-nums">Reference {piece.sku}</span>
+            <span className="tabular-nums">Reference {activeVariant?.sku || piece.sku}</span>
             {piece.editionNote && (
               <>
                 <span aria-hidden="true">·</span>
@@ -222,64 +240,119 @@ export function ProductDetailModal({
               {piece.description}
             </p>
 
-            {/* Finish Selector */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-[#78523B]">Plating Finish</span>
-                <span className="text-[#522B14] font-medium">{selectedFinish}</span>
+            {piece.tags && piece.tags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 text-[11px] text-[#78523B]">
+                {piece.tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-2.5 py-0.5 bg-[#FDF5F2] border border-[#E4C8BC] text-[#522B14]"
+                  >
+                    {tag}
+                  </span>
+                ))}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                {piece.finishes.map((finish) => {
-                  const isActive = finish.name === selectedFinish;
-                  return (
-                    <button
-                      key={finish.name}
-                      type="button"
-                      onClick={() => setSelectedFinish(finish.name)}
-                      className={`flex items-center gap-2.5 min-h-[42px] px-3 py-2 text-left text-xs border transition-colors cursor-pointer ${
-                        isActive
-                          ? 'border-[#8C5A2B] bg-[#F8E6DF] text-[#522B14] font-medium'
-                          : 'border-[#E4C8BC] bg-[#FFFDFC] text-[#78523B] hover:border-[#B6824B] hover:text-[#522B14]'
-                      }`}
-                    >
-                      <span
-                        className="w-3.5 h-3.5 rounded-full shrink-0 border border-[#522B14]/25"
-                        style={{backgroundColor: finish.swatchHex}}
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">{finish.name.replace('18K ', '')}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            )}
 
-            {/* Size Selector */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-[#78523B]">{piece.sizeLabel}</span>
-                <span className="text-[#522B14] font-medium tabular-nums">{selectedSize}</span>
+            {piece.variants && piece.variants.length > 0 ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[#78523B]">Select Variant</span>
+                  <span className="text-[#522B14] font-medium">
+                    {activeVariant?.label || 'Standard'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {piece.variants.map((variant) => {
+                    const isActive = variant.id === selectedVariantId;
+                    return (
+                      <button
+                        key={variant.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedVariantId(variant.id);
+                          if (variant.finish) setSelectedFinish(variant.finish);
+                          if (variant.size) setSelectedSize(variant.size);
+                        }}
+                        className={`px-3 py-2.5 text-left text-xs border transition-colors cursor-pointer ${
+                          isActive
+                            ? 'border-[#8C5A2B] bg-[#F8E6DF] text-[#522B14] font-medium'
+                            : 'border-[#E4C8BC] bg-[#FFFDFC] text-[#78523B] hover:border-[#B6824B] hover:text-[#522B14]'
+                        }`}
+                      >
+                        <p className="truncate">{variant.label}</p>
+                        <p className="text-[11px] text-[#78523B] mt-0.5 tabular-nums">
+                          {variant.priceDelta > 0
+                            ? `+${formatCurrency(variant.priceDelta)}`
+                            : 'Standard Price'}{' '}
+                          · {variant.stockCount} in stock
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {piece.sizes.map((size) => {
-                  const isActive = size === selectedSize;
-                  return (
-                    <button
-                      key={size}
-                      type="button"
-                      onClick={() => setSelectedSize(size)}
-                      className={`min-h-[40px] px-4 py-2 text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
-                        isActive
-                          ? 'border-[#8C5A2B] bg-[#F8E6DF] text-[#522B14]'
-                          : 'border-[#E4C8BC] bg-[#FFFDFC] text-[#78523B] hover:border-[#B6824B] hover:text-[#522B14]'
-                      }`}
-                    >
-                      {size}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            ) : (
+              <>
+                {/* Finish Selector */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[#78523B]">Plating Finish</span>
+                    <span className="text-[#522B14] font-medium">{selectedFinish}</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {safeFinishes.map((finish) => {
+                      const isActive = finish.name === selectedFinish;
+                      return (
+                        <button
+                          key={finish.name}
+                          type="button"
+                          onClick={() => setSelectedFinish(finish.name)}
+                          className={`flex items-center gap-2.5 min-h-[42px] px-3 py-2 text-left text-xs border transition-colors cursor-pointer ${
+                            isActive
+                              ? 'border-[#8C5A2B] bg-[#F8E6DF] text-[#522B14] font-medium'
+                              : 'border-[#E4C8BC] bg-[#FFFDFC] text-[#78523B] hover:border-[#B6824B] hover:text-[#522B14]'
+                          }`}
+                        >
+                          <span
+                            className="w-3.5 h-3.5 rounded-full shrink-0 border border-[#522B14]/25"
+                            style={{backgroundColor: finish.swatchHex}}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">{finish.name.replace('18K ', '')}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Size Selector */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[#78523B]">{piece.sizeLabel}</span>
+                    <span className="text-[#522B14] font-medium tabular-nums">{selectedSize}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {safeSizes.map((size) => {
+                      const isActive = size === selectedSize;
+                      return (
+                        <button
+                          key={size}
+                          type="button"
+                          onClick={() => setSelectedSize(size)}
+                          className={`min-h-[40px] px-4 py-2 text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
+                            isActive
+                              ? 'border-[#8C5A2B] bg-[#F8E6DF] text-[#522B14]'
+                              : 'border-[#E4C8BC] bg-[#FFFDFC] text-[#78523B] hover:border-[#B6824B] hover:text-[#522B14]'
+                          }`}
+                        >
+                          {size}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
 
             {/* Complimentary Velvet Box Card Note */}
             <div className="space-y-2">

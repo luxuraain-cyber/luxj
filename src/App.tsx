@@ -4,6 +4,7 @@ import {
   BRAND_LOGO,
   BRAND_NAME,
   BRAND_TAGLINE,
+  DEFAULT_CATALOG_TAXONOMY,
   DEFAULT_PLATFORM_SETTINGS,
   HERO_IMAGE,
   INITIAL_CATALOG_PIECES,
@@ -13,11 +14,13 @@ import {
   INITIAL_SUPPLIERS,
   INITIAL_SUPPLIER_SETTLEMENTS,
   INITIAL_WITHDRAWALS,
+  STANDARD_FINISHES,
 } from './data/catalog';
 import type {
   AppView,
   BankDetails,
   CartItem,
+  CatalogTaxonomy,
   DamageClaim,
   DamageClaimStatus,
   FinishName,
@@ -54,8 +57,7 @@ import {AuthModal} from './components/AuthModal';
 import {ProtectedPortalGate} from './components/ProtectedPortalGate';
 import {useAuth} from './context/AuthContext';
 
-const STORAGE_KEY = 'luxuraa_jewellery_platform_inr_v9';
-const CATEGORIES: JewelryCategory[] = ['All', 'Necklaces', 'Earrings', 'Bracelets', 'Rings'];
+const STORAGE_KEY = 'luxuraa_jewellery_platform_clean_v10';
 
 type SortOption = 'featured' | 'price-asc' | 'price-desc';
 
@@ -68,6 +70,7 @@ interface PersistedPlatformState {
   supplierSettlements: SupplierSettlement[];
   damageClaims: DamageClaim[];
   settings: PlatformSettings;
+  taxonomy: CatalogTaxonomy;
 }
 
 function normalizeDomain(raw: string): string {
@@ -118,6 +121,7 @@ function loadInitialState(): PersistedPlatformState {
         supplierSettlements: INITIAL_SUPPLIER_SETTLEMENTS,
         damageClaims: INITIAL_DAMAGE_CLAIMS,
         settings: DEFAULT_PLATFORM_SETTINGS,
+        taxonomy: DEFAULT_CATALOG_TAXONOMY,
       };
     }
     const parsed = JSON.parse(raw) as Partial<PersistedPlatformState>;
@@ -141,15 +145,9 @@ function loadInitialState(): PersistedPlatformState {
         : normalizedResellers;
 
     return {
-      products:
-        Array.isArray(parsed.products) && parsed.products.length > 0
-          ? parsed.products
-          : INITIAL_CATALOG_PIECES,
+      products: Array.isArray(parsed.products) ? parsed.products : INITIAL_CATALOG_PIECES,
       resellers: resellersWithCatu,
-      suppliers:
-        Array.isArray(parsed.suppliers) && parsed.suppliers.length > 0
-          ? parsed.suppliers
-          : INITIAL_SUPPLIERS,
+      suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : INITIAL_SUPPLIERS,
       orders: Array.isArray(parsed.orders) ? parsed.orders : INITIAL_ORDERS,
       withdrawals: Array.isArray(parsed.withdrawals)
         ? parsed.withdrawals
@@ -164,6 +162,21 @@ function loadInitialState(): PersistedPlatformState {
         ...DEFAULT_PLATFORM_SETTINGS,
         ...(parsed.settings ?? {}),
       },
+      taxonomy: {
+        categories:
+          parsed.taxonomy?.categories && Object.keys(parsed.taxonomy.categories).length > 0
+            ? parsed.taxonomy.categories
+            : DEFAULT_CATALOG_TAXONOMY.categories,
+        variantOptions: Array.isArray(parsed.taxonomy?.variantOptions)
+          ? parsed.taxonomy.variantOptions
+          : DEFAULT_CATALOG_TAXONOMY.variantOptions,
+        attributes: Array.isArray(parsed.taxonomy?.attributes)
+          ? parsed.taxonomy.attributes
+          : DEFAULT_CATALOG_TAXONOMY.attributes,
+        tags: Array.isArray(parsed.taxonomy?.tags)
+          ? parsed.taxonomy.tags
+          : DEFAULT_CATALOG_TAXONOMY.tags,
+      },
     };
   } catch {
     return {
@@ -175,6 +188,7 @@ function loadInitialState(): PersistedPlatformState {
       supplierSettlements: INITIAL_SUPPLIER_SETTLEMENTS,
       damageClaims: INITIAL_DAMAGE_CLAIMS,
       settings: DEFAULT_PLATFORM_SETTINGS,
+      taxonomy: DEFAULT_CATALOG_TAXONOMY,
     };
   }
 }
@@ -191,19 +205,21 @@ export default function App() {
   );
   const [damageClaims, setDamageClaims] = useState<DamageClaim[]>(initial.damageClaims);
   const [settings, setSettings] = useState<PlatformSettings>(initial.settings);
+  const [taxonomy, setTaxonomy] = useState<CatalogTaxonomy>(initial.taxonomy);
 
   const [activeView, setActiveView] = useState<AppView>('storefront');
   const [activeResellerId, setActiveResellerId] = useState<string>(
     initial.resellers[0]?.id ?? 'res-catu'
   );
   const [activeSupplierId, setActiveSupplierId] = useState<string>(
-    initial.suppliers[0]?.id ?? 'sup-aurelia'
+    initial.suppliers[0]?.id ?? ''
   );
   const [activeBoutiqueSlug, setActiveBoutiqueSlug] = useState<string | null>(() =>
     detectInitialBoutiqueSlug(initial.resellers)
   );
 
   const [selectedCategory, setSelectedCategory] = useState<JewelryCategory>('All');
+  const [selectedSubcategory, setSelectedSubcategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<SortOption>('featured');
 
@@ -248,6 +264,7 @@ export default function App() {
         supplierSettlements,
         damageClaims,
         settings,
+        taxonomy,
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -262,6 +279,7 @@ export default function App() {
     supplierSettlements,
     damageClaims,
     settings,
+    taxonomy,
   ]);
 
   const showToast = (message: string) => {
@@ -299,8 +317,12 @@ export default function App() {
   }, [products, activeBoutique]);
 
   const heroSpotlightPiece = useMemo(() => {
+    const activeApproved = products.filter(
+      (p) => p.active && p.approvalStatus !== 'pending' && p.approvalStatus !== 'rejected'
+    );
     const baseHero =
-      products.find((p) => p.isHeroSpotlight) ?? products[0] ?? INITIAL_CATALOG_PIECES[0];
+      activeApproved.find((p) => p.isHeroSpotlight) ?? activeApproved[0] ?? null;
+    if (!baseHero) return null;
     if (!activeBoutique) return baseHero;
     const override = activeBoutique.listings.find((l) => l.productId === baseHero.id);
     return override ? {...baseHero, price: override.retailPrice} : baseHero;
@@ -316,17 +338,41 @@ export default function App() {
     [products, savedIds]
   );
 
+  const storefrontCategories = useMemo(() => {
+    const names = new Set<string>(Object.keys(taxonomy.categories));
+    for (const p of storefrontPieces) {
+      if (p.category) names.add(p.category);
+    }
+    return ['All', ...Array.from(names)];
+  }, [taxonomy.categories, storefrontPieces]);
+
+  const availableSubcategories = useMemo(() => {
+    if (selectedCategory === 'All') return [];
+    const subSet = new Set<string>(taxonomy.categories[selectedCategory] ?? []);
+    for (const p of storefrontPieces) {
+      if (p.category === selectedCategory && p.subcategoryName) {
+        subSet.add(p.subcategoryName);
+      }
+    }
+    return Array.from(subSet);
+  }, [selectedCategory, taxonomy.categories, storefrontPieces]);
+
   const filteredPieces = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     const list = storefrontPieces.filter((piece) => {
       const matchesCategory =
         selectedCategory === 'All' || piece.category === selectedCategory;
       if (!matchesCategory) return false;
+      const matchesSubcategory =
+        selectedSubcategory === 'All' || piece.subcategoryName === selectedSubcategory;
+      if (!matchesSubcategory) return false;
       if (!query) return true;
       return (
         piece.name.toLowerCase().includes(query) ||
         piece.subtitle.toLowerCase().includes(query) ||
         piece.category.toLowerCase().includes(query) ||
+        (piece.subcategoryName ?? '').toLowerCase().includes(query) ||
+        (piece.tags ?? []).some((t) => t.toLowerCase().includes(query)) ||
         piece.description.toLowerCase().includes(query)
       );
     });
@@ -338,7 +384,7 @@ export default function App() {
       return [...list].sort((a, b) => b.price - a.price);
     }
     return list;
-  }, [storefrontPieces, selectedCategory, searchQuery, sortBy]);
+  }, [storefrontPieces, selectedCategory, selectedSubcategory, searchQuery, sortBy]);
 
   const updateBoutiqueUrl = (slug: string | null) => {
     setActiveBoutiqueSlug(slug);
@@ -389,8 +435,8 @@ export default function App() {
   };
 
   const handleQuickAdd = (piece: JewelryPiece) => {
-    const defaultFinish = piece.finishes[0];
-    const defaultSize = piece.sizes[0];
+    const defaultFinish = piece.finishes[0] ?? STANDARD_FINISHES[0];
+    const defaultSize = piece.sizes[0] ?? 'One Size';
     handleAddToCart(
       piece,
       defaultFinish.name,
@@ -1208,15 +1254,17 @@ export default function App() {
     setSupplierSettlements(INITIAL_SUPPLIER_SETTLEMENTS);
     setDamageClaims(INITIAL_DAMAGE_CLAIMS);
     setSettings(DEFAULT_PLATFORM_SETTINGS);
-    setActiveResellerId(INITIAL_RESELLERS[0].id);
-    setActiveSupplierId(INITIAL_SUPPLIERS[0].id);
+    setTaxonomy(DEFAULT_CATALOG_TAXONOMY);
+    setActiveResellerId(INITIAL_RESELLERS[0]?.id ?? 'res-catu');
+    setActiveSupplierId('');
     updateBoutiqueUrl(null);
-    showToast('Sample Luxuraa data restored');
+    showToast('Workspace cleared — ready for your live jewellery catalogue');
   };
 
   const handleSelectFooterCategory = (category: JewelryCategory) => {
     setActiveView('storefront');
     setSelectedCategory(category);
+    setSelectedSubcategory('All');
     setSearchQuery('');
     window.setTimeout(() => handleNavigateSection('collection'), 30);
   };
@@ -1397,6 +1445,8 @@ export default function App() {
               window.scrollTo({top: 0, behavior: 'smooth'});
             }}
             onSaveSettings={setSettings}
+            taxonomy={taxonomy}
+            onUpdateTaxonomy={setTaxonomy}
             onResetDemoData={handleResetDemoData}
           />
         </ProtectedPortalGate>
@@ -1436,25 +1486,41 @@ export default function App() {
                       <ArrowRight className="w-4 h-4" aria-hidden="true" />
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setActivePiece(heroSpotlightPiece)}
-                      className="inline-flex items-center gap-2 py-2 text-sm font-medium text-[#522B14] border-b border-[#8C5A2B]/60 hover:border-[#522B14] hover:text-[#8C5A2B] transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <span>Inspect the Valois Collar</span>
-                      <span className="tabular-nums text-[#78523B]">
-                        {formatCurrency(heroSpotlightPiece.price)}
-                      </span>
-                    </button>
+                    {heroSpotlightPiece ? (
+                      <button
+                        type="button"
+                        onClick={() => setActivePiece(heroSpotlightPiece)}
+                        className="inline-flex items-center gap-2 py-2 text-sm font-medium text-[#522B14] border-b border-[#8C5A2B]/60 hover:border-[#522B14] hover:text-[#8C5A2B] transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <span>Inspect {heroSpotlightPiece.name}</span>
+                        <span className="tabular-nums text-[#78523B]">
+                          {formatCurrency(heroSpotlightPiece.price)}
+                        </span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveView('admin');
+                          window.scrollTo({top: 0, behavior: 'smooth'});
+                        }}
+                        className="inline-flex items-center gap-2 py-2 text-sm font-medium text-[#522B14] border-b border-[#8C5A2B]/60 hover:border-[#522B14] hover:text-[#8C5A2B] transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <span>List Products in Owner Admin</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
                 <div className="lg:col-span-6 relative min-h-[340px] lg:min-h-[500px] border border-[#DFBCAE] bg-[#FFFBF9] p-3">
                   <div className="relative w-full h-full overflow-hidden">
                     <ResilientImage
-                      src={HERO_IMAGE}
-                      alt="Valois Sculpted Pavé Collar in 18K champagne gold vermeil resting on Nero Marquina marble"
-                      title={`${BRAND_NAME} Valois Collar`}
+                      src={heroSpotlightPiece?.image ?? HERO_IMAGE}
+                      alt={
+                        heroSpotlightPiece?.imageAlt ??
+                        `${BRAND_NAME} 18K gold vermeil jewellery editorial showcase`
+                      }
+                      title={heroSpotlightPiece?.name ?? BRAND_NAME}
                       loading="eager"
                       className="w-full h-full lg:h-full object-cover object-center"
                     />
@@ -1465,10 +1531,11 @@ export default function App() {
                     <div className="absolute bottom-4 left-5 right-5 flex items-end justify-between gap-4">
                       <div className="text-xs text-[#FDF5F2]">
                         <p className="font-display text-lg leading-tight">
-                          Valois Sculpted Pavé Collar
+                          {heroSpotlightPiece?.name ?? `${BRAND_NAME} Couture Collection`}
                         </p>
                         <p className="text-[#F5DCD2] mt-0.5">
-                          240 hand-set AAA zirconia · 3.0 µm 18K vermeil
+                          {heroSpotlightPiece?.subtitle ??
+                            '18K gold vermeil & hand-set AAA cubic zirconia · Prepaid Pan-India delivery'}
                         </p>
                       </div>
                     </div>
@@ -1538,7 +1605,7 @@ export default function App() {
                 aria-label="Filter jewellery by category"
                 className="flex items-center gap-6 overflow-x-auto pb-1 lg:pb-0"
               >
-                {CATEGORIES.map((category) => {
+                {storefrontCategories.map((category) => {
                   const isActive = selectedCategory === category;
                   return (
                     <button
@@ -1546,7 +1613,10 @@ export default function App() {
                       type="button"
                       role="tab"
                       aria-selected={isActive}
-                      onClick={() => setSelectedCategory(category)}
+                      onClick={() => {
+                        setSelectedCategory(category);
+                        setSelectedSubcategory('All');
+                      }}
                       className={`pb-1.5 text-sm border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         isActive
                           ? 'border-[#8C5A2B] text-[#522B14] font-medium'
@@ -1569,7 +1639,7 @@ export default function App() {
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search pieces..."
+                    placeholder="Search pieces or tags..."
                     aria-label="Search collection"
                     className="w-full sm:w-56 min-h-[40px] pl-9 pr-8 py-1.5 text-sm bg-[#FFFBF9] border border-[#E0C2B5] text-[#522B14] placeholder:text-[#A48372] focus:outline-none focus:border-[#8C5A2B] transition-colors"
                   />
@@ -1603,28 +1673,69 @@ export default function App() {
               </div>
             </div>
 
+            {availableSubcategories.length > 0 && (
+              <div className="py-3 flex flex-wrap items-center gap-2 border-b border-[#EFE0D8] text-xs">
+                <span className="text-[#78523B] mr-1">Sub-Category:</span>
+                {(['All', ...availableSubcategories] as string[]).map((sub) => {
+                  const active = selectedSubcategory === sub;
+                  return (
+                    <button
+                      key={sub}
+                      type="button"
+                      onClick={() => setSelectedSubcategory(sub)}
+                      className={`px-3 py-1 border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#5A3118] text-[#FFFBF9] border-[#5A3118]'
+                          : 'bg-[#FFFBF9] text-[#6E4934] border-[#E0C2B5] hover:border-[#8C5A2B]'
+                      }`}
+                    >
+                      {sub}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {filteredPieces.length === 0 ? (
               <div className="py-20 text-center space-y-4">
                 <p className="font-display text-2xl text-[#522B14]">
                   {activeBoutique && storefrontPieces.length === 0
                     ? `${activeBoutique.boutiqueName} has not added pieces yet.`
-                    : 'No pieces match your current selection.'}
+                    : storefrontPieces.length === 0
+                      ? 'Your jewellery catalogue is ready for live listings.'
+                      : 'No pieces match your current selection.'}
                 </p>
                 <p className="text-sm text-[#78523B]">
                   {activeBoutique && storefrontPieces.length === 0
-                    ? 'Open the Reseller Portal to add pieces to this store page.'
-                    : 'Reset your search or explore another jewellery category.'}
+                    ? 'Open the Reseller Portal or Owner Admin to add pieces to this store page.'
+                    : storefrontPieces.length === 0
+                      ? 'Open Owner Admin to list your first piece with categories, sub-categories, variants, attributes, and tags.'
+                      : 'Reset your search or explore another jewellery category.'}
                 </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedCategory('All');
-                    setSearchQuery('');
-                  }}
-                  className="min-h-[42px] px-6 py-2 text-sm border border-[#8C5A2B] text-[#522B14] hover:bg-[#5A3118] hover:text-[#FFFBF9] hover:border-[#5A3118] transition-colors cursor-pointer"
-                >
-                  View Full Collection
-                </button>
+                {storefrontPieces.length === 0 && !activeBoutique ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveView('admin');
+                      window.scrollTo({top: 0, behavior: 'smooth'});
+                    }}
+                    className="min-h-[42px] px-6 py-2 text-sm bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] transition-colors cursor-pointer"
+                  >
+                    Open Owner Admin
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCategory('All');
+                      setSelectedSubcategory('All');
+                      setSearchQuery('');
+                    }}
+                    className="min-h-[42px] px-6 py-2 text-sm border border-[#8C5A2B] text-[#522B14] hover:bg-[#5A3118] hover:text-[#FFFBF9] hover:border-[#5A3118] transition-colors cursor-pointer"
+                  >
+                    View Full Collection
+                  </button>
+                )}
               </div>
             ) : (
               <div className="mt-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-12">
@@ -1672,7 +1783,10 @@ export default function App() {
                       <div className="flex-1 p-6 flex flex-col justify-between">
                         <div>
                           <div className="flex items-center justify-between gap-2 text-xs text-[#8C5A2B]">
-                            <span>{piece.category}</span>
+                            <span>
+                              {piece.category}
+                              {piece.subcategoryName ? ` · ${piece.subcategoryName}` : ''}
+                            </span>
                             {piece.editionNote && (
                               <span className="font-medium text-[#7A4B22]">
                                 {piece.editionNote}
@@ -1798,8 +1912,9 @@ export default function App() {
                 <div className="md:col-span-3 space-y-3">
                   <h3 className="text-xs font-medium text-[#522B14]">Collections</h3>
                   <ul className="space-y-2 text-xs text-[#6E4934]">
-                    {(['Necklaces', 'Earrings', 'Bracelets', 'Rings'] as JewelryCategory[]).map(
-                      (cat) => (
+                    {Object.keys(taxonomy.categories)
+                      .slice(0, 5)
+                      .map((cat) => (
                         <li key={cat}>
                           <button
                             type="button"
@@ -1809,8 +1924,7 @@ export default function App() {
                             {cat}
                           </button>
                         </li>
-                      )
-                    )}
+                      ))}
                   </ul>
                 </div>
 
