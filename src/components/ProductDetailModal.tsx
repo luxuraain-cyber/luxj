@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react';
 import {Check, Heart, ZoomIn, ZoomOut, X} from 'lucide-react';
-import type {FinishName, JewelryPiece, ProductVariantRow} from '../types';
+import type {FinishName, JewelryPiece, PlatformSettings, ProductVariantRow} from '../types';
 import {BRAND_NAME, STANDARD_FINISHES} from '../data/catalog';
 import {formatCurrency} from '../utils/finance';
 import {ResilientImage} from './ResilientImage';
@@ -8,6 +8,7 @@ import {ResilientImage} from './ResilientImage';
 interface ProductDetailModalProps {
   piece: JewelryPiece | null;
   isSaved: boolean;
+  settings?: PlatformSettings;
   onClose: () => void;
   onAddToCart: (
     piece: JewelryPiece,
@@ -22,6 +23,7 @@ interface ProductDetailModalProps {
 export function ProductDetailModal({
   piece,
   isSaved,
+  settings,
   onClose,
   onAddToCart,
   onToggleSave,
@@ -404,9 +406,15 @@ export function ProductDetailModal({
               </button>
             </div>
 
-            {/* Quiet Unboxed Delivery & Return Terms */}
+            {/* Delivery & Return Terms */}
             <div className="pt-4 border-t border-[#E4C8BC] text-xs text-[#78523B] space-y-1.5 leading-relaxed">
-              <p>Insured delivery & blush velvet packing included · Shipped by {BRAND_NAME}.</p>
+              <p>
+                {(settings?.standardShippingFee ?? 60) <= 0
+                  ? `Free Pan-India delivery · Blush velvet box included · Shipped by ${BRAND_NAME}.`
+                  : (settings?.freeShippingThreshold ?? 699) > 0
+                    ? `Free Pan-India delivery on orders ${formatCurrency(settings?.freeShippingThreshold ?? 699)}+ (${formatCurrency(settings?.standardShippingFee ?? 60)} under ${formatCurrency(settings?.freeShippingThreshold ?? 699)}) · Shipped by ${BRAND_NAME} in a blush velvet box.`
+                    : `Flat ${formatCurrency(settings?.standardShippingFee ?? 60)} Pan-India delivery · Shipped by ${BRAND_NAME} in a blush velvet box.`}
+              </p>
               <p className="text-[#522B14] font-medium">
                 Prepaid only (No COD). All sales final — returns accepted only for damaged items.
               </p>

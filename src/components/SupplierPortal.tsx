@@ -294,7 +294,7 @@ export function SupplierPortal({
       submittedAt: today,
       image: uploadedPhotoDataUrl || prodImagePreset,
       imageAlt: `${prodName.trim()} listed by ${activeSupplier.businessName}`,
-      availability: 'Pending Admin Commission & Approval',
+      availability: 'Pending Admin Review & Approval',
       description: `Direct-from-${activeSupplier.businessType} jewellery listed by ${activeSupplier.businessName} (${activeSupplier.city}). Quality inspected, packed, and shipped nationwide by ${BRAND_NAME}.`,
       finishes: STANDARD_FINISHES,
       sizes:
@@ -317,8 +317,8 @@ export function SupplierPortal({
         wholesalerContact: activeSupplier.email,
         rawWholesaleCost: wholesalePrice,
         adminCommission: Math.max(150, Math.round(wholesalePrice * 0.3)),
-        packingCharge: 60,
-        deliveryCharge: 90,
+        packingCharge: 0,
+        deliveryCharge: 0,
         leadTimeDays: Math.max(1, leadDays || 3),
       },
     };
@@ -331,7 +331,7 @@ export function SupplierPortal({
     setUploadedFileName('');
     setProdError('');
     setProdFeedback(
-      `“${submitted.name}” submitted at ${formatCurrency(wholesalePrice)} wholesale price. ${BRAND_NAME} Admin will add platform commission, packing & delivery and publish it to all resellers.`
+      `“${submitted.name}” submitted at ${formatCurrency(wholesalePrice)} wholesale price. ${BRAND_NAME} Admin will set the all-inclusive Luxuraa price and publish it to all resellers.`
     );
   };
 
@@ -369,9 +369,9 @@ export function SupplierPortal({
               {activeSupplier ? activeSupplier.businessName : 'List Your Wholesale Jewellery'}
             </h1>
             <p className="mt-2 text-sm text-[#6E4934] max-w-2xl">
-              List your factory or wholesale jewellery once. {BRAND_NAME} Admin reviews and adds
-              platform commission + packing/delivery, and our network of resellers sells your
-              catalogue across India on prepaid checkout.
+              List your factory or wholesale jewellery once. {BRAND_NAME} Admin sets one
+              all-inclusive price, and our network of resellers sells your catalogue across India on
+              prepaid checkout.
             </p>
           </div>
 

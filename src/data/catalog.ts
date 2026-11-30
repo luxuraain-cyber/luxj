@@ -53,8 +53,8 @@ export const STANDARD_FINISHES: FinishOption[] = [
 
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   primaryDomain: 'luxuraa.in',
-  standardShippingFee: 0,
-  freeShippingThreshold: 0,
+  standardShippingFee: 60,
+  freeShippingThreshold: 699,
   weeklyPayoutDay: 'Every Monday',
   damagedReturnWindowHours: 48,
   defaultDeliveryCost: 60,

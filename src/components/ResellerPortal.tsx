@@ -291,7 +291,13 @@ export function ResellerPortal({
 
   const handleCopyWhatsAppMessage = () => {
     if (!activeReseller || !primaryDisplayUrl) return;
-    const msg = `Shop my curated jewellery collection at ${activeReseller.boutiqueName}: ${primaryDisplayUrl}\n\nPan-India prepaid delivery included across all pieces.`;
+    const deliveryNote =
+      settings.standardShippingFee <= 0
+        ? 'FREE Pan-India prepaid delivery across all pieces.'
+        : settings.freeShippingThreshold > 0
+          ? `FREE Pan-India delivery on orders ${formatCurrency(settings.freeShippingThreshold)}+ (prepaid only).`
+          : `Pan-India prepaid delivery (${formatCurrency(settings.standardShippingFee)}).`;
+    const msg = `Shop my curated jewellery collection at ${activeReseller.boutiqueName}: ${primaryDisplayUrl}\n\n${deliveryNote}`;
     navigator.clipboard?.writeText(msg).catch(() => {});
     setCopiedType('whatsapp');
     window.setTimeout(() => setCopiedType(null), 2400);
@@ -299,10 +305,16 @@ export function ResellerPortal({
 
   const handleCopyProductWhatsApp = (piece: JewelryPiece, sellingPrice: number) => {
     if (!activeReseller || !primaryDisplayUrl) return;
+    const deliveryLine =
+      settings.standardShippingFee <= 0
+        ? '3.0 µm 18K Gold Vermeil · FREE Pan-India Delivery'
+        : settings.freeShippingThreshold > 0
+          ? `3.0 µm 18K Gold Vermeil · Free Delivery on Orders ${formatCurrency(settings.freeShippingThreshold)}+`
+          : `3.0 µm 18K Gold Vermeil · Pan-India Prepaid Delivery`;
     const msg = [
       `*${piece.name}* — ${formatCurrency(sellingPrice)}`,
       piece.subtitle,
-      `3.0 µm 18K Gold Vermeil · Pan-India Prepaid Delivery Included`,
+      deliveryLine,
       `Order directly from ${activeReseller.boutiqueName}: ${primaryDisplayUrl}`,
     ].join('\n');
     navigator.clipboard?.writeText(msg).catch(() => {});
@@ -1167,12 +1179,12 @@ export function ResellerPortal({
               ))}
             </div>
 
-            {/* TAB 1: RESELLER STORE PRICING & INTERACTIVE PROFIT CALCULATOR */}
+            {/* TAB 1: RESELLER STORE PRICING & MARKUP CALCULATOR */}
             {activeTab === 'store' && (
               <div className="space-y-6">
-                {/* Interactive Reseller Profit Calculator */}
+                {/* Interactive Markup & Profit Calculator */}
                 <section
-                  aria-label="Reseller Profit Calculator"
+                  aria-label="Reseller Markup Calculator"
                   className="bg-[#FFFBF9] border border-[#B6824B] p-5 lg:p-6 space-y-5"
                 >
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#EFE0D8]">
@@ -1180,15 +1192,18 @@ export function ResellerPortal({
                       <div className="flex items-center gap-2 text-[#8C5A2B]">
                         <Calculator className="w-4 h-4" aria-hidden="true" />
                         <span className="text-xs font-medium uppercase tracking-wider">
-                          Reseller Profit Calculator
+                          Reseller Markup &amp; Profit Calculator
                         </span>
                       </div>
                       <h2 className="mt-1 font-display text-2xl font-medium text-[#522B14]">
-                        Experiment With Your Store Selling Price Before Publishing
+                        Add Your Markup &amp; Set Your Selling Price
                       </h2>
                       <p className="text-xs text-[#78523B] mt-1">
-                        Official Luxuraa Purchase Price is locked by Admin. Enter any selling price
-                        you choose — Suggested Retail is optional guidance only.
+                        Luxuraa Price includes gift box &amp; packing — just enter your markup (+₹)
+                        or any selling price you want.{' '}
+                        {settings.standardShippingFee > 0 && settings.freeShippingThreshold > 0
+                          ? `Shoppers get FREE delivery on orders ${formatCurrency(settings.freeShippingThreshold)}+ (${formatCurrency(settings.standardShippingFee)} below ${formatCurrency(settings.freeShippingThreshold)}).`
+                          : ''}
                       </p>
                     </div>
 
@@ -1212,7 +1227,7 @@ export function ResellerPortal({
                                 listingMap.get(next.id) ??
                                 (next.price > next.resellerBasePrice
                                   ? next.price
-                                  : Math.ceil((next.resellerBasePrice + 250) / 100) * 100 - 1);
+                                  : roundCurrency(next.resellerBasePrice + 250));
                               setCalcTestSellingPrice(String(existingOrSuggested));
                             }
                           }}
@@ -1220,7 +1235,7 @@ export function ResellerPortal({
                         >
                           {activeCatalog.map((p) => (
                             <option key={p.id} value={p.id}>
-                              {p.name} ({formatCurrency(p.resellerBasePrice)})
+                              {p.name} (Luxuraa Price {formatCurrency(p.resellerBasePrice)})
                             </option>
                           ))}
                         </select>
@@ -1230,14 +1245,40 @@ export function ResellerPortal({
 
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                     <div className="lg:col-span-6 space-y-4">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-3.5">
                           <span className="text-[11px] text-[#78523B] block">
-                            Official Luxuraa Purchase Price (Read-Only)
+                            Luxuraa Price (All-In)
                           </span>
                           <span className="mt-1 block font-display text-2xl font-medium text-[#522B14] tabular-nums">
                             {formatCurrency(calcOfficialPurchasePrice)}
                           </span>
+                        </div>
+
+                        <div className="bg-[#FFFDFC] border border-[#DFC1B4] p-3.5">
+                          <label
+                            htmlFor="calc-markup-rupees"
+                            className="text-[11px] text-[#78523B] block mb-1"
+                          >
+                            Your Markup (+₹)
+                          </label>
+                          <input
+                            id="calc-markup-rupees"
+                            type="number"
+                            min={0}
+                            step="1"
+                            value={roundCurrency(
+                              Math.max(0, calcParsedSellingPrice - calcOfficialPurchasePrice)
+                            )}
+                            onChange={(e) => {
+                              const markupAmt = Math.max(0, Number(e.target.value) || 0);
+                              setCalcTestSellingPrice(
+                                String(roundCurrency(calcOfficialPurchasePrice + markupAmt))
+                              );
+                              setCalcFeedback('');
+                            }}
+                            className="w-full min-h-[38px] px-2.5 text-lg font-medium bg-[#FFFBF9] border border-[#DFC1B4] text-[#15803D] tabular-nums focus:outline-none focus:border-[#8C5A2B]"
+                          />
                         </div>
 
                         <div className="bg-[#FFFDFC] border border-[#B6824B] p-3.5">
@@ -1245,7 +1286,7 @@ export function ResellerPortal({
                             htmlFor="calc-selling-price"
                             className="text-[11px] text-[#78523B] block mb-1"
                           >
-                            Test Your Selling Price (₹)
+                            Your Selling Price (₹)
                           </label>
                           <input
                             id="calc-selling-price"
@@ -1262,31 +1303,42 @@ export function ResellerPortal({
                         </div>
                       </div>
 
-                      {selectedCalcPiece && selectedCalcPiece.price > 0 && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-[#FDF5F2] border border-[#EFE0D8] px-3.5 py-2">
-                          <span className="text-[#78523B]">
-                            Suggested Retail Price (Optional):{' '}
-                            <strong className="text-[#522B14] tabular-nums">
-                              {formatCurrency(selectedCalcPiece.price)}
-                            </strong>
-                          </span>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="text-[11px] text-[#78523B]">Quick Markup:</span>
+                        {[150, 250, 350, 500].map((markupAmt) => (
                           <button
+                            key={markupAmt}
                             type="button"
                             onClick={() => {
-                              setCalcTestSellingPrice(String(selectedCalcPiece.price));
+                              setCalcTestSellingPrice(
+                                String(roundCurrency(calcOfficialPurchasePrice + markupAmt))
+                              );
                               setCalcFeedback('');
                             }}
-                            className="text-xs font-medium text-[#8C5A2B] underline underline-offset-2 hover:text-[#522B14] cursor-pointer"
+                            className="px-2.5 py-1 text-[11px] font-medium border border-[#DFC1B4] bg-[#FDF5F2] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer tabular-nums"
                           >
-                            Apply Suggested Price
+                            +₹{markupAmt}
                           </button>
-                        </div>
-                      )}
+                        ))}
+                        {selectedCalcPiece &&
+                          selectedCalcPiece.price > calcOfficialPurchasePrice && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCalcTestSellingPrice(String(selectedCalcPiece.price));
+                                setCalcFeedback('');
+                              }}
+                              className="px-2.5 py-1 text-[11px] font-medium text-[#8C5A2B] underline underline-offset-2 hover:text-[#522B14] cursor-pointer tabular-nums"
+                            >
+                              Suggested ({formatCurrency(selectedCalcPiece.price)})
+                            </button>
+                          )}
+                      </div>
 
                       <div className="grid grid-cols-2 gap-4 bg-[#FDF5F2] border border-[#E4C8BC] p-4 tabular-nums">
                         <div>
                           <span className="text-[11px] text-[#78523B] block">
-                            Reseller Earnings
+                            Your Net Profit
                           </span>
                           <span
                             className={`mt-0.5 block font-display text-2xl font-medium ${
@@ -1301,7 +1353,7 @@ export function ResellerPortal({
                         </div>
                         <div>
                           <span className="text-[11px] text-[#78523B] block">
-                            Reseller Profit Margin
+                            Profit Margin
                           </span>
                           <span className="mt-0.5 flex items-center gap-1.5 font-display text-2xl font-medium text-[#522B14]">
                             <TrendingUp className="w-4 h-4 text-[#8C5A2B]" aria-hidden="true" />
@@ -1312,7 +1364,7 @@ export function ResellerPortal({
 
                       {calcLiveMetrics.sellingPrice < calcOfficialPurchasePrice && (
                         <p className="text-xs text-[#7A231E] bg-[#FDECEA] border border-[#E5A9A4] px-3 py-2">
-                          Selling price must be at least Official Luxuraa Purchase Price (
+                          Selling price must be at least Luxuraa Price (
                           {formatCurrency(calcOfficialPurchasePrice)}) before saving to your store.
                         </p>
                       )}
@@ -1357,15 +1409,15 @@ export function ResellerPortal({
                     <div className="lg:col-span-6 bg-[#FDF5F2] border border-[#E4C8BC] overflow-hidden">
                       <div className="px-4 py-2.5 border-b border-[#E4C8BC] flex items-center justify-between">
                         <span className="text-xs font-medium text-[#522B14]">
-                          Quick Price vs. Earnings Comparison
+                          Quick Markup vs. Selling Price Guide
                         </span>
-                        <span className="text-[11px] text-[#78523B]">Click any row to test</span>
+                        <span className="text-[11px] text-[#78523B]">Click any row to apply</span>
                       </div>
                       <table className="w-full text-left text-xs tabular-nums">
                         <thead>
                           <tr className="border-b border-[#EFE0D8] text-[#78523B]">
-                            <th className="py-2 px-4 font-medium">Reseller Selling Price</th>
-                            <th className="py-2 px-4 font-medium text-right">Reseller Earnings</th>
+                            <th className="py-2 px-4 font-medium">Your Markup (+₹)</th>
+                            <th className="py-2 px-4 font-medium text-right">Selling Price</th>
                             <th className="py-2 px-4 font-medium text-right">Profit Margin</th>
                             <th className="py-2 px-3 font-medium text-right">Action</th>
                           </tr>
@@ -1380,11 +1432,11 @@ export function ResellerPortal({
                                   : ''
                               }`}
                             >
-                              <td className="py-2.5 px-4 font-medium text-[#522B14]">
-                                {formatCurrency(row.sellingPrice)}
+                              <td className="py-2.5 px-4 font-medium text-[#15803D]">
+                                +{formatCurrency(row.resellerEarnings)}
                               </td>
-                              <td className="py-2.5 px-4 text-right font-medium text-[#15803D]">
-                                {formatCurrency(row.resellerEarnings)}
+                              <td className="py-2.5 px-4 text-right font-medium text-[#522B14]">
+                                {formatCurrency(row.sellingPrice)}
                               </td>
                               <td className="py-2.5 px-4 text-right text-[#6E4934]">
                                 {row.marginPercent.toFixed(2)}%
@@ -1415,8 +1467,8 @@ export function ResellerPortal({
                       Pick Jewellery for {activeReseller.boutiqueName}
                     </h2>
                     <p className="text-xs text-[#78523B] mt-1">
-                      Set your own independent Selling Price above the Official Luxuraa Purchase
-                      Price and click “Add to My Store”.
+                      Box &amp; packing included in every Luxuraa Price. Add your markup (+₹) or
+                      set your selling price and click “Add to My Store”.
                     </p>
                   </div>
 
@@ -1447,7 +1499,7 @@ export function ResellerPortal({
                     </p>
                     <p className="text-xs text-[#78523B]">
                       Once Luxuraa Admin publishes jewellery items, they will appear here with their
-                      Official Luxuraa Purchase Price ready for your store.
+                      All-Inclusive Luxuraa Price ready for your markup.
                     </p>
                   </div>
                 ) : (
@@ -1456,14 +1508,17 @@ export function ResellerPortal({
                       const isListed = listingMap.has(piece.id);
                       const savedRetailPrice =
                         listingMap.get(piece.id) ??
-                        (piece.price >= piece.resellerBasePrice
+                        (piece.price > piece.resellerBasePrice
                           ? piece.price
-                          : piece.resellerBasePrice);
+                          : roundCurrency(piece.resellerBasePrice + 250));
                       const draftStr = sellingPriceDrafts[piece.id] ?? String(savedRetailPrice);
                       const parsedSelling = roundCurrency(Math.max(0, Number(draftStr) || 0));
                       const metrics = calculateResellerStoreMetrics(
                         parsedSelling,
                         piece.resellerBasePrice
+                      );
+                      const currentMarkup = roundCurrency(
+                        Math.max(0, parsedSelling - piece.resellerBasePrice)
                       );
                       const isValidSelling = parsedSelling >= piece.resellerBasePrice;
                       const hasUnsavedPriceChange =
@@ -1507,18 +1562,21 @@ export function ResellerPortal({
                               </div>
 
                               <div className="mt-2.5 space-y-1 text-xs text-[#6E4934] tabular-nums">
-                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                   <span>
-                                    Official Luxuraa Purchase Price (Read-Only):{' '}
+                                    Luxuraa Price (All-Inclusive):{' '}
                                     <strong className="text-[#522B14]">
                                       {formatCurrency(piece.resellerBasePrice)}
                                     </strong>
                                   </span>
+                                  <span className="text-[11px] text-[#78523B]">
+                                    · box &amp; packing included
+                                  </span>
                                 </div>
-                                {piece.price > 0 && (
+                                {piece.price > piece.resellerBasePrice && (
                                   <div className="flex items-center gap-2 text-[11px] text-[#78523B]">
                                     <span>
-                                      Suggested Retail (Optional): {formatCurrency(piece.price)}
+                                      Suggested Retail: {formatCurrency(piece.price)}
                                     </span>
                                     <button
                                       type="button"
@@ -1539,13 +1597,39 @@ export function ResellerPortal({
                           </div>
 
                           <div className="pt-4 border-t border-[#EFE0D8] space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-3">
-                              <div className="flex items-center gap-2">
+                            <div className="grid grid-cols-2 gap-3">
+                              <div>
+                                <label
+                                  htmlFor={`markup-${piece.id}`}
+                                  className="block text-[11px] text-[#78523B] mb-1"
+                                >
+                                  Your Markup (+₹)
+                                </label>
+                                <input
+                                  id={`markup-${piece.id}`}
+                                  type="number"
+                                  min={0}
+                                  step="1"
+                                  value={currentMarkup}
+                                  onChange={(e) => {
+                                    const m = Math.max(0, Number(e.target.value) || 0);
+                                    setSellingPriceDrafts((prev) => ({
+                                      ...prev,
+                                      [piece.id]: String(
+                                        roundCurrency(piece.resellerBasePrice + m)
+                                      ),
+                                    }));
+                                  }}
+                                  className="w-full min-h-[36px] px-2.5 py-1 text-sm font-medium bg-[#FFFDFC] border border-[#DFC1B4] text-[#15803D] tabular-nums focus:outline-none focus:border-[#8C5A2B]"
+                                />
+                              </div>
+
+                              <div>
                                 <label
                                   htmlFor={`sell-${piece.id}`}
-                                  className="text-xs text-[#522B14] font-medium whitespace-nowrap"
+                                  className="block text-[11px] text-[#522B14] font-medium mb-1"
                                 >
-                                  Your Selling Price (₹):
+                                  Your Selling Price (₹)
                                 </label>
                                 <input
                                   id={`sell-${piece.id}`}
@@ -1559,10 +1643,31 @@ export function ResellerPortal({
                                       [piece.id]: e.target.value,
                                     }));
                                   }}
-                                  className="w-28 min-h-[36px] px-2.5 py-1 text-sm font-medium bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums focus:outline-none focus:border-[#8C5A2B]"
+                                  className="w-full min-h-[36px] px-2.5 py-1 text-sm font-medium bg-[#FFFDFC] border border-[#B6824B] text-[#522B14] tabular-nums focus:outline-none focus:border-[#5A3118]"
                                 />
                               </div>
+                            </div>
 
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {[150, 250, 350, 500].map((chip) => (
+                                  <button
+                                    key={chip}
+                                    type="button"
+                                    onClick={() =>
+                                      setSellingPriceDrafts((prev) => ({
+                                        ...prev,
+                                        [piece.id]: String(
+                                          roundCurrency(piece.resellerBasePrice + chip)
+                                        ),
+                                      }))
+                                    }
+                                    className="px-2 py-1 text-[11px] font-medium border border-[#E4C8BC] bg-[#FDF5F2] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer tabular-nums"
+                                  >
+                                    +₹{chip}
+                                  </button>
+                                ))}
+                              </div>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1571,10 +1676,10 @@ export function ResellerPortal({
                                   setCalcFeedback('');
                                   window.scrollTo({top: 260, behavior: 'smooth'});
                                 }}
-                                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#8C5A2B] border border-[#E4C8BC] bg-[#FDF5F2] px-2.5 py-1.5 hover:border-[#8C5A2B] cursor-pointer"
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#8C5A2B] hover:text-[#522B14] cursor-pointer"
                               >
                                 <Calculator className="w-3 h-3" />
-                                <span>Test in Calculator</span>
+                                <span>Calculator</span>
                               </button>
                             </div>
 
@@ -1586,7 +1691,7 @@ export function ResellerPortal({
 
                             <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FDF5F2] px-3.5 py-2.5 text-xs tabular-nums">
                               <div>
-                                <span className="text-[#78523B]">Your Earnings: </span>
+                                <span className="text-[#78523B]">Your Profit: </span>
                                 <strong
                                   className={`text-sm ${
                                     metrics.resellerEarnings < 0
@@ -1599,9 +1704,9 @@ export function ResellerPortal({
                                 </strong>
                               </div>
                               <div>
-                                <span className="text-[#78523B]">Profit Margin: </span>
+                                <span className="text-[#78523B]">Margin: </span>
                                 <strong className="text-sm text-[#522B14]">
-                                  {metrics.marginPercent.toFixed(2)}%
+                                  {metrics.marginPercent.toFixed(1)}%
                                 </strong>
                               </div>
 
@@ -1619,7 +1724,7 @@ export function ResellerPortal({
                                     className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 text-xs font-medium bg-[#15803D] text-white hover:bg-[#166534] cursor-pointer"
                                   >
                                     <Check className="w-3.5 h-3.5" />
-                                    <span>Save Selling Price</span>
+                                    <span>Save Price</span>
                                   </button>
                                 )}
 
@@ -2061,16 +2166,37 @@ export function ResellerPortal({
                       >
                         {activeCatalog.map((p) => (
                           <option key={p.id} value={p.id}>
-                            {p.name} — Official Purchase {formatCurrency(p.resellerBasePrice)}
+                            {p.name} — Luxuraa Price {formatCurrency(p.resellerBasePrice)} (All-In)
                           </option>
                         ))}
                       </select>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-3 gap-2.5">
+                      <div>
+                        <label htmlFor="mo-markup" className="block text-xs text-[#78523B] mb-1.5">
+                          Markup (+₹)
+                        </label>
+                        <input
+                          id="mo-markup"
+                          type="number"
+                          min={0}
+                          step="1"
+                          value={roundCurrency(
+                            Math.max(0, manualSellingPrice - manualBasePrice)
+                          )}
+                          onChange={(e) => {
+                            const m = Math.max(0, Number(e.target.value) || 0);
+                            setManualSellingPriceDraft(
+                              String(roundCurrency(manualBasePrice + m))
+                            );
+                          }}
+                          className="w-full min-h-[42px] px-2.5 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#15803D] font-medium tabular-nums"
+                        />
+                      </div>
                       <div>
                         <label htmlFor="mo-sell" className="block text-xs text-[#78523B] mb-1.5">
-                          Your Selling Price (₹)
+                          Selling Price (₹)
                         </label>
                         <input
                           id="mo-sell"
@@ -2084,12 +2210,12 @@ export function ResellerPortal({
                               : String(manualSellingPrice)
                           }
                           onChange={(e) => setManualSellingPriceDraft(e.target.value)}
-                          className="w-full min-h-[42px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] font-medium tabular-nums"
+                          className="w-full min-h-[42px] px-2.5 py-2 text-sm bg-[#FFFDFC] border border-[#B6824B] text-[#522B14] font-medium tabular-nums"
                         />
                       </div>
                       <div>
                         <label htmlFor="mo-qty" className="block text-xs text-[#78523B] mb-1.5">
-                          Quantity
+                          Qty
                         </label>
                         <input
                           id="mo-qty"
@@ -2098,7 +2224,7 @@ export function ResellerPortal({
                           max={20}
                           value={manualQty}
                           onChange={(e) => setManualQty(Math.max(1, Number(e.target.value) || 1))}
-                          className="w-full min-h-[42px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
+                          className="w-full min-h-[42px] px-2.5 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
                         />
                       </div>
                     </div>
@@ -2155,36 +2281,50 @@ export function ResellerPortal({
                     </div>
                   </div>
 
-                  {manualUnitCalc && (
-                    <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-4 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs tabular-nums">
-                      <div>
-                        <span className="text-[#78523B] block">
-                          Official Purchase Price (Payable to {BRAND_NAME})
-                        </span>
-                        <span className="text-base font-medium text-[#522B14]">
-                          {formatCurrency(manualBasePrice * manualQty)}
-                        </span>
+                  {manualUnitCalc && (() => {
+                    const subtotal = roundCurrency(manualSellingPrice * manualQty);
+                    const shippingFee =
+                      subtotal === 0
+                        ? 0
+                        : settings.standardShippingFee > 0 &&
+                            (settings.freeShippingThreshold <= 0 ||
+                              subtotal < settings.freeShippingThreshold)
+                          ? roundCurrency(settings.standardShippingFee)
+                          : 0;
+                    const customerTotal = roundCurrency(subtotal + shippingFee);
+                    return (
+                      <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-4 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs tabular-nums">
+                        <div>
+                          <span className="text-[#78523B] block">
+                            Luxuraa Price (All-In)
+                          </span>
+                          <span className="text-base font-medium text-[#522B14]">
+                            {formatCurrency(manualBasePrice * manualQty)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#78523B] block">Your Net Profit</span>
+                          <span className="text-base font-medium text-[#15803D]">
+                            +{formatCurrency(manualUnitCalc.sellerProfit * manualQty)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#78523B] block">Customer Delivery</span>
+                          <span className="text-base font-medium text-[#522B14]">
+                            {shippingFee === 0
+                              ? `FREE (${formatCurrency(settings.freeShippingThreshold)}+)`
+                              : formatCurrency(shippingFee)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#78523B] block">Customer Pays Total</span>
+                          <span className="text-base font-medium text-[#522B14]">
+                            {formatCurrency(customerTotal)}
+                          </span>
+                        </div>
                       </div>
-                      <div>
-                        <span className="text-[#78523B] block">Customer Pays {BRAND_NAME}</span>
-                        <span className="text-base font-medium text-[#522B14]">
-                          {formatCurrency(manualSellingPrice * manualQty)}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[#78523B] block">Reseller Earnings</span>
-                        <span className="text-base font-medium text-[#15803D]">
-                          +{formatCurrency(manualUnitCalc.sellerProfit * manualQty)}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[#78523B] block">Profit Margin</span>
-                        <span className="text-base font-medium text-[#522B14]">
-                          {manualUnitCalc.marginPercent.toFixed(2)}%
-                        </span>
-                      </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-[#EFE0D8]">
                     <div>

@@ -72,17 +72,19 @@ export interface SupplierInfo {
   wholesalerCity: string;
   wholesalerContact: string;
   rawWholesaleCost: number;
-  /** Admin's profit cut / Luxuraa Profit added when listing */
+  /** Admin's explicit All-Inclusive Luxuraa Price (packing & delivery included) */
+  allInclusivePrice?: number;
+  /** Admin's net profit / Luxuraa Profit */
   adminCommission: number;
-  /** Packing box & protective wrap charge (0 when baked into automatic markup) */
+  /** Packing charge (0 when baked into all-inclusive price) */
   packingCharge: number;
-  /** Delivery cost included in Landed Cost (default ₹60, overridable per product) */
+  /** Delivery cost allocation (0 when baked into all-inclusive price) */
   deliveryCharge: number;
-  /** Luxuraa Markup % (default 26.1%, overridable per product) */
+  /** Optional Luxuraa Markup % when calculated from cost */
   markupPercent?: number;
   /** Supplier Cost + Delivery Cost rounded to 2 decimal places */
   landedCost?: number;
-  /** Landed Cost * Markup % / 100 rounded to 2 decimal places */
+  /** Net Luxuraa profit rounded to 2 decimal places */
   luxuraaProfit?: number;
   /** True when Admin explicitly overrode the global delivery default on this product */
   usesCustomDelivery?: boolean;
@@ -119,9 +121,9 @@ export interface JewelryPiece {
   attributes?: Record<string, string>;
   variants?: ProductVariantRow[];
   subtitle: string;
-  /** Flagship retail price (also shown as suggested selling price for sellers) */
+  /** Flagship retail price (also shown as optional suggested retail price for sellers) */
   price: number;
-  /** Admin's all-in base price (Wholesaler Cost + Admin Cut + Packing + Delivery) */
+  /** Luxuraa All-Inclusive Price (packing & delivery included — reseller adds markup to sell) */
   resellerBasePrice: number;
   /** Stock units ready for centralized shipping by Luxuraa */
   stockCount: number;

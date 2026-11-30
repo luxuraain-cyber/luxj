@@ -41,6 +41,8 @@ const PROTECTED_RESELLER_LISTING_KEYS = new Set([
   'platform_margin',
   'packingCharge',
   'packing_charge',
+  'allInclusivePrice',
+  'all_inclusive_price',
   'supplier',
   'supplierId',
   'supplier_id',
@@ -50,8 +52,8 @@ const PROTECTED_RESELLER_LISTING_KEYS = new Set([
 ]);
 
 const settingsSchema = z.object({
-  defaultDeliveryCost: z.coerce.number().finite().min(0).max(50000),
-  defaultMarkupPercent: z.coerce.number().finite().min(0).max(1000),
+  defaultDeliveryCost: z.coerce.number().finite().min(0).max(50000).optional(),
+  defaultMarkupPercent: z.coerce.number().finite().min(0).max(1000).optional(),
   standardShippingFee: z.coerce.number().finite().min(0).max(10000).optional(),
   freeShippingThreshold: z.coerce.number().finite().min(0).max(1000000).optional(),
 });
@@ -71,7 +73,8 @@ const adminProductSchema = z.object({
   description: z.string().trim().max(2000).default(''),
   image: z.string().trim().max(2000).default(''),
   stockCount: z.coerce.number().int().min(0).max(100000).default(15),
-  supplierCost: z.coerce.number().finite().positive().max(10000000),
+  allInclusivePrice: z.coerce.number().finite().positive().max(20000000).optional(),
+  supplierCost: z.coerce.number().finite().min(0).max(10000000).default(0),
   deliveryCost: z.coerce.number().finite().min(0).max(50000).optional(),
   markupPercent: z.coerce.number().finite().min(0).max(1000).optional(),
   usesCustomDelivery: z.boolean().optional(),
@@ -212,8 +215,8 @@ const localPricingState: {
   settings: {
     defaultDeliveryCost: DEFAULT_DELIVERY_COST,
     defaultMarkupPercent: DEFAULT_MARKUP_PERCENT,
-    standardShippingFee: 0,
-    freeShippingThreshold: 0,
+    standardShippingFee: 60,
+    freeShippingThreshold: 699,
   },
   products: new Map(),
   resellerStores: new Map(),
@@ -356,8 +359,8 @@ async function getActivePlatformPricingDefaults(): Promise<LocalPricingSettings>
     defaultMarkupPercent: roundCurrency(
       Number(data.default_markup_percent ?? DEFAULT_MARKUP_PERCENT)
     ),
-    standardShippingFee: roundCurrency(Number(data.standard_shipping_fee ?? 0)),
-    freeShippingThreshold: roundCurrency(Number(data.free_shipping_threshold ?? 0)),
+    standardShippingFee: roundCurrency(Number(data.standard_shipping_fee ?? 60)),
+    freeShippingThreshold: roundCurrency(Number(data.free_shipping_threshold ?? 699)),
   };
 }
 
@@ -383,14 +386,19 @@ export async function updateAdminPricingSettingsResult(
     return {status: 400, body: {error: 'Invalid pricing defaults payload.'}};
   }
 
+  const current = await getActivePlatformPricingDefaults();
   const nextSettings: LocalPricingSettings = {
-    defaultDeliveryCost: roundCurrency(parsed.data.defaultDeliveryCost),
-    defaultMarkupPercent: roundCurrency(parsed.data.defaultMarkupPercent),
+    defaultDeliveryCost: roundCurrency(
+      parsed.data.defaultDeliveryCost ?? current.defaultDeliveryCost
+    ),
+    defaultMarkupPercent: roundCurrency(
+      parsed.data.defaultMarkupPercent ?? current.defaultMarkupPercent
+    ),
     standardShippingFee: roundCurrency(
-      parsed.data.standardShippingFee ?? localPricingState.settings.standardShippingFee
+      parsed.data.standardShippingFee ?? current.standardShippingFee
     ),
     freeShippingThreshold: roundCurrency(
-      parsed.data.freeShippingThreshold ?? localPricingState.settings.freeShippingThreshold
+      parsed.data.freeShippingThreshold ?? current.freeShippingThreshold
     ),
   };
 
@@ -512,33 +520,67 @@ export async function upsertAdminPricingProductResult(
   }
 
   const defaults = await getActivePlatformPricingDefaults();
-  const effectiveDelivery =
-    parsed.data.deliveryCost !== undefined
-      ? parsed.data.deliveryCost
-      : defaults.defaultDeliveryCost;
-  const effectiveMarkup =
-    parsed.data.markupPercent !== undefined
-      ? parsed.data.markupPercent
-      : defaults.defaultMarkupPercent;
+  const hasDirectAllInclusive = parsed.data.allInclusivePrice !== undefined;
 
-  // Always compute deterministically on the server — ignore any client-submitted totals
-  const pricing = calculateLuxuraaPricing({
-    supplierCost: parsed.data.supplierCost,
-    deliveryCost: effectiveDelivery,
-    markupPercent: effectiveMarkup,
-  });
+  if (!hasDirectAllInclusive && parsed.data.supplierCost <= 0) {
+    return {
+      status: 400,
+      body: {error: 'Provide an All-Inclusive Luxuraa Price or a positive supplier cost.'},
+    };
+  }
 
-  const usesCustomDelivery =
-    parsed.data.usesCustomDelivery ??
-    Math.abs(pricing.deliveryCost - defaults.defaultDeliveryCost) > 0.001;
-  const usesCustomMarkup =
-    parsed.data.usesCustomMarkup ??
-    Math.abs(pricing.markupPercent - defaults.defaultMarkupPercent) > 0.001;
+  let pricing: ReturnType<typeof calculateLuxuraaPricing>;
+  let usesCustomDelivery = false;
+  let usesCustomMarkup = false;
+
+  if (hasDirectAllInclusive) {
+    const supplierCost = roundCurrency(Math.max(0, parsed.data.supplierCost));
+    const deliveryCost = roundCurrency(Math.max(0, parsed.data.deliveryCost ?? 0));
+    const landedCost = roundCurrency(supplierCost + deliveryCost);
+    const resellerPurchasePrice = roundCurrency(parsed.data.allInclusivePrice!);
+    const luxuraaProfit = roundCurrency(resellerPurchasePrice - landedCost);
+    const markupPercent =
+      landedCost > 0
+        ? roundCurrency((Math.max(0, luxuraaProfit) / landedCost) * 100)
+        : 0;
+    pricing = {
+      supplierCost,
+      deliveryCost,
+      landedCost,
+      markupPercent,
+      luxuraaProfit,
+      resellerPurchasePrice,
+    };
+    usesCustomDelivery = true;
+    usesCustomMarkup = true;
+  } else {
+    const effectiveDelivery =
+      parsed.data.deliveryCost !== undefined
+        ? parsed.data.deliveryCost
+        : defaults.defaultDeliveryCost;
+    const effectiveMarkup =
+      parsed.data.markupPercent !== undefined
+        ? parsed.data.markupPercent
+        : defaults.defaultMarkupPercent;
+
+    pricing = calculateLuxuraaPricing({
+      supplierCost: parsed.data.supplierCost,
+      deliveryCost: effectiveDelivery,
+      markupPercent: effectiveMarkup,
+    });
+
+    usesCustomDelivery =
+      parsed.data.usesCustomDelivery ??
+      Math.abs(pricing.deliveryCost - defaults.defaultDeliveryCost) > 0.001;
+    usesCustomMarkup =
+      parsed.data.usesCustomMarkup ??
+      Math.abs(pricing.markupPercent - defaults.defaultMarkupPercent) > 0.001;
+  }
 
   const suggestedRetailPrice = roundCurrency(
     parsed.data.suggestedRetailPrice && parsed.data.suggestedRetailPrice > 0
-      ? parsed.data.suggestedRetailPrice
-      : roundCurrency(pricing.resellerPurchasePrice * 1.45)
+      ? Math.max(pricing.resellerPurchasePrice, parsed.data.suggestedRetailPrice)
+      : pricing.resellerPurchasePrice
   );
 
   const productId = explicitProductId || parsed.data.id || `prod-${crypto.randomUUID().slice(0, 8)}`;
@@ -581,12 +623,13 @@ export async function upsertAdminPricingProductResult(
       const {error: spErr} = await admin
         .from('supplier_products')
         .update({
+          all_inclusive_price: hasDirectAllInclusive ? pricing.resellerPurchasePrice : null,
           wholesale_purchase_cost: pricing.supplierCost,
           delivery_cost: pricing.deliveryCost,
           markup_percent: pricing.markupPercent,
           landed_cost: pricing.landedCost,
-          luxuraa_profit: pricing.luxuraaProfit,
-          platform_margin: pricing.luxuraaProfit,
+          luxuraa_profit: Math.max(0, pricing.luxuraaProfit),
+          platform_margin: Math.max(0, pricing.luxuraaProfit),
           packing_charge: 0,
           delivery_allocation: pricing.deliveryCost,
           uses_custom_delivery: usesCustomDelivery,
@@ -607,6 +650,7 @@ export async function upsertAdminPricingProductResult(
           name: parsed.data.name,
           category: parsed.data.category,
           resellerBasePrice: pricing.resellerPurchasePrice,
+          allInclusivePrice: pricing.resellerPurchasePrice,
           suggestedRetailPrice,
           pricing,
           usesCustomDelivery,
@@ -1086,6 +1130,12 @@ export async function upsertResellerListingResult(
 export async function getPublicStorefrontCatalogResult(
   boutiqueSlug?: string
 ): Promise<ServiceResult> {
+  const defaults = await getActivePlatformPricingDefaults();
+  const shippingPolicy = {
+    standardShippingFee: defaults.standardShippingFee,
+    freeShippingThreshold: defaults.freeShippingThreshold,
+  };
+
   if (isServerSupabaseConfigured()) {
     const admin = getSupabaseAdmin();
     const {data: catalogRows, error} = await admin
@@ -1100,6 +1150,7 @@ export async function getPublicStorefrontCatalogResult(
       return {
         status: 200,
         body: {
+          shippingPolicy,
           products: (catalogRows ?? []).map((p) => ({
             id: p.id,
             sku: p.sku,
@@ -1152,6 +1203,7 @@ export async function getPublicStorefrontCatalogResult(
     return {
       status: 200,
       body: {
+        shippingPolicy,
         boutique: {id: store.id, name: store.store_name, slug: store.slug},
         products: storeProducts,
       },
@@ -1166,6 +1218,7 @@ export async function getPublicStorefrontCatalogResult(
     return {
       status: 200,
       body: {
+        shippingPolicy,
         products: allActive.map((p) => sanitizePublicProduct(p, p.suggestedRetailPrice)),
       },
     };
@@ -1185,6 +1238,7 @@ export async function getPublicStorefrontCatalogResult(
   return {
     status: 200,
     body: {
+      shippingPolicy,
       boutique: {storeId: store.storeId, name: store.boutiqueName, slug: store.slug},
       products,
     },
@@ -1408,8 +1462,8 @@ export function resetLocalPricingStateForTests(): void {
   localPricingState.settings = {
     defaultDeliveryCost: DEFAULT_DELIVERY_COST,
     defaultMarkupPercent: DEFAULT_MARKUP_PERCENT,
-    standardShippingFee: 0,
-    freeShippingThreshold: 0,
+    standardShippingFee: 60,
+    freeShippingThreshold: 699,
   };
   localPricingState.products.clear();
   localPricingState.resellerStores.clear();

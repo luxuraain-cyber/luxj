@@ -73,8 +73,9 @@ interface AdminPortalProps {
   onApproveSupplierProduct: (
     productId: string,
     pricing: {
-      deliveryCharge: number;
-      markupPercent: number;
+      allInclusivePrice?: number;
+      deliveryCharge?: number;
+      markupPercent?: number;
       suggestedRetail: number;
       usesCustomDelivery?: boolean;
       usesCustomMarkup?: boolean;
@@ -92,9 +93,10 @@ interface AdminPortalProps {
   onUpdateProductPricing: (
     productId: string,
     pricing: {
+      allInclusivePrice?: number;
       rawWholesaleCost: number;
-      deliveryCharge: number;
-      markupPercent: number;
+      deliveryCharge?: number;
+      markupPercent?: number;
       usesCustomDelivery?: boolean;
       usesCustomMarkup?: boolean;
     }
@@ -214,7 +216,7 @@ export function AdminPortal({
   const [approvalDrafts, setApprovalDrafts] = useState<
     Record<
       string,
-      {deliveryCharge: string; markupPercent: string; suggestedRetail: string}
+      {allInclusivePrice: string; suggestedRetail: string}
     >
   >({});
   const [dispatchDrafts, setDispatchDrafts] = useState<
@@ -222,11 +224,11 @@ export function AdminPortal({
   >({});
   const [settlementRefs, setSettlementRefs] = useState<Record<string, string>>({});
 
-  // Inline pricing edit drafts per product
+  // Inline pricing edit drafts per product (All-Inclusive Luxuraa Price + optional private cost)
   const [pricingDrafts, setPricingDrafts] = useState<
     Record<
       string,
-      {rawWholesaleCost: string; deliveryCharge: string; markupPercent: string}
+      {rawWholesaleCost: string; allInclusivePrice: string}
     >
   >({});
 
@@ -293,18 +295,26 @@ export function AdminPortal({
   const [newWholesalerName, setNewWholesalerName] = useState('');
   const [newWholesalerCity, setNewWholesalerCity] = useState('');
   const [newWholesalerContact, setNewWholesalerContact] = useState('');
+  const [newAllInclusivePrice, setNewAllInclusivePrice] = useState('580');
   const [newRawCost, setNewRawCost] = useState('400');
+  const [showCalcHelper, setShowCalcHelper] = useState(false);
   const [newDeliveryCharge, setNewDeliveryCharge] = useState(
     String(settings.defaultDeliveryCost ?? 60)
   );
   const [newMarkupPercent, setNewMarkupPercent] = useState(
     String(settings.defaultMarkupPercent ?? 26.1)
   );
-  const [newSuggestedRetail, setNewSuggestedRetail] = useState('899');
+  const [newSuggestedRetail, setNewSuggestedRetail] = useState('');
   const [newStock, setNewStock] = useState('25');
   const [addError, setAddError] = useState('');
 
   // Settings drafts
+  const [freeShippingThresholdDraft, setFreeShippingThresholdDraft] = useState(
+    String(settings.freeShippingThreshold ?? 699)
+  );
+  const [standardShippingFeeDraft, setStandardShippingFeeDraft] = useState(
+    String(settings.standardShippingFee ?? 60)
+  );
   const [primaryDomainDraft, setPrimaryDomainDraft] = useState(settings.primaryDomain);
   const [payoutDayDraft, setPayoutDayDraft] = useState(settings.weeklyPayoutDay);
   const [damageWindowDraft, setDamageWindowDraft] = useState(
@@ -361,7 +371,12 @@ export function AdminPortal({
       }),
     [newRawCost, newDeliveryCharge, newMarkupPercent]
   );
-  const computedNewBasePrice = liveModalPricing.resellerPurchasePrice;
+  const computedNewBasePrice = roundCurrency(
+    Math.max(0, Number(newAllInclusivePrice) || 0)
+  );
+  const computedNetProfit = roundCurrency(
+    computedNewBasePrice - Math.max(0, Number(newRawCost) || 0)
+  );
 
   const metrics = useMemo(() => {
     const newCount = orders.filter((o) => o.fulfillmentStatus === 'new').length;
@@ -541,10 +556,12 @@ export function AdminPortal({
     setNewWholesalerName('');
     setNewWholesalerCity('');
     setNewWholesalerContact('');
+    setNewAllInclusivePrice('580');
     setNewRawCost('400');
+    setShowCalcHelper(false);
     setNewDeliveryCharge(String(settings.defaultDeliveryCost ?? 60));
     setNewMarkupPercent(String(settings.defaultMarkupPercent ?? 26.1));
-    setNewSuggestedRetail('899');
+    setNewSuggestedRetail('');
     setNewStock('25');
     setAddError('');
   };
@@ -610,14 +627,20 @@ export function AdminPortal({
     setNewWholesalerName(product.supplier.wholesalerName || '');
     setNewWholesalerCity(product.supplier.wholesalerCity || '');
     setNewWholesalerContact(product.supplier.wholesalerContact || '');
-    setNewRawCost(String(product.supplier.rawWholesaleCost));
+    setNewAllInclusivePrice(
+      String(product.supplier.allInclusivePrice ?? product.resellerBasePrice)
+    );
+    setNewRawCost(String(product.supplier.rawWholesaleCost ?? 0));
+    setShowCalcHelper(false);
     setNewDeliveryCharge(
       String(product.supplier.deliveryCharge ?? settings.defaultDeliveryCost ?? 60)
     );
     setNewMarkupPercent(
       String(product.supplier.markupPercent ?? settings.defaultMarkupPercent ?? 26.1)
     );
-    setNewSuggestedRetail(String(product.price));
+    setNewSuggestedRetail(
+      product.price > product.resellerBasePrice ? String(product.price) : ''
+    );
     setNewStock(String(product.stockCount));
     setAddError('');
     setIsAddModalOpen(true);
@@ -854,9 +877,8 @@ export function AdminPortal({
     if (isUploadingImage) {
       return;
     }
-    const rawCost = Number(newRawCost);
-    const delivery = Number(newDeliveryCharge);
-    const markupPct = Number(newMarkupPercent);
+    const allInclusivePrice = roundCurrency(Number(newAllInclusivePrice));
+    const rawCost = roundCurrency(Math.max(0, Number(newRawCost) || 0));
     const suggestedRetail = Number(newSuggestedRetail);
     const baseStock = Math.max(0, Number(newStock) || 0);
     const totalVariantStock =
@@ -868,30 +890,15 @@ export function AdminPortal({
       setAddError('Please enter jewellery name and SKU code.');
       return;
     }
-    if (
-      !Number.isFinite(rawCost) ||
-      rawCost <= 0 ||
-      !Number.isFinite(delivery) ||
-      delivery < 0 ||
-      !Number.isFinite(markupPct) ||
-      markupPct < 0
-    ) {
-      setAddError(
-        'Please enter valid numbers for Supplier / Wholesale Cost, Delivery Cost, and Luxuraa Markup (%).'
-      );
+    if (!Number.isFinite(allInclusivePrice) || allInclusivePrice <= 0) {
+      setAddError('Please enter a valid All-Inclusive Luxuraa Price (₹).');
       return;
     }
 
-    const calc = calculateLuxuraaPricing({
-      supplierCost: rawCost,
-      deliveryCost: delivery,
-      markupPercent: markupPct,
-    });
-    const basePrice = calc.resellerPurchasePrice;
-    const usesCustomDelivery =
-      Math.abs(calc.deliveryCost - (settings.defaultDeliveryCost ?? 60)) > 0.001;
-    const usesCustomMarkup =
-      Math.abs(calc.markupPercent - (settings.defaultMarkupPercent ?? 26.1)) > 0.001;
+    const basePrice = allInclusivePrice;
+    const netProfit = roundCurrency(basePrice - rawCost);
+    const effectiveMarkup =
+      rawCost > 0 ? roundCurrency((Math.max(0, netProfit) / rawCost) * 100) : 0;
 
     const resolvedImage = uploadedImageUrl || newImage;
     const chosenFinishes = STANDARD_FINISHES.filter((f) => selectedFinishes.includes(f.name));
@@ -948,11 +955,16 @@ export function AdminPortal({
       isHeroSpotlight: existingEditing?.isHeroSpotlight,
       image: resolvedImage,
       imageAlt: `${newName.trim()} studio photograph`,
-      availability: totalVariantStock > 0 ? 'In Stock · Delivery Included' : 'Restocking Soon',
+      availability:
+        totalVariantStock > 0
+          ? settings.freeShippingThreshold > 0
+            ? `In Stock · Free Delivery ${formatCurrency(settings.freeShippingThreshold)}+`
+            : 'In Stock'
+          : 'Restocking Soon',
       editionNote: newEditionNote.trim() || undefined,
       description:
         newDescription.trim() ||
-        `Curated jewellery listed by ${BRAND_NAME} Admin, plated in 3.0 microns of 18K gold vermeil over hypoallergenic recycled brass, packed in our signature blush velvet box with insured delivery included.`,
+        `Curated jewellery listed by ${BRAND_NAME} Admin, plated in 3.0 microns of 18K gold vermeil over hypoallergenic recycled brass, packed in our signature blush velvet box.`,
       finishes: effectiveFinishes,
       sizes: effectiveSizes,
       sizeLabel: newSizeLabel.trim() || (newCategory === 'Rings' ? 'Ring Size (US)' : 'Dimension'),
@@ -964,15 +976,16 @@ export function AdminPortal({
         wholesalerCity: newWholesalerCity.trim() || matchedSupplier?.city || 'Mumbai',
         wholesalerContact:
           newWholesalerContact.trim() || matchedSupplier?.email || 'sourcing@luxuraa.in',
-        rawWholesaleCost: calc.supplierCost,
-        deliveryCharge: calc.deliveryCost,
-        markupPercent: calc.markupPercent,
-        landedCost: calc.landedCost,
-        luxuraaProfit: calc.luxuraaProfit,
-        adminCommission: calc.luxuraaProfit,
+        rawWholesaleCost: rawCost,
+        allInclusivePrice: basePrice,
+        deliveryCharge: 0,
+        markupPercent: effectiveMarkup,
+        landedCost: rawCost,
+        luxuraaProfit: netProfit,
+        adminCommission: netProfit,
         packingCharge: 0,
-        usesCustomDelivery,
-        usesCustomMarkup,
+        usesCustomDelivery: true,
+        usesCustomMarkup: true,
         leadTimeDays: existingEditing?.supplier.leadTimeDays ?? 4,
       },
     };
@@ -995,6 +1008,10 @@ export function AdminPortal({
         .toLowerCase()
         .replace(/^https?:\/\//, '')
         .replace(/\/.*$/, '') || 'luxuraa.in';
+    const nextShippingFee = roundCurrency(Math.max(0, Number(standardShippingFeeDraft) || 0));
+    const nextFreeThreshold = roundCurrency(
+      Math.max(0, Number(freeShippingThresholdDraft) || 0)
+    );
     const nextDefaultDelivery = roundCurrency(
       Math.max(0, Number(defaultDeliveryCostDraft) || 0)
     );
@@ -1004,6 +1021,8 @@ export function AdminPortal({
     onSaveSettings({
       ...settings,
       primaryDomain: cleanDomain,
+      standardShippingFee: nextShippingFee,
+      freeShippingThreshold: nextFreeThreshold,
       weeklyPayoutDay: payoutDayDraft.trim() || 'Every Monday',
       damagedReturnWindowHours: Math.max(12, Number(damageWindowDraft) || 48),
       defaultDeliveryCost: nextDefaultDelivery,
@@ -1165,8 +1184,8 @@ export function AdminPortal({
               Admin Orders, Listing Costs & Monday Bank Payouts
             </h1>
             <p className="mt-2 text-sm text-[#6E4934] max-w-2xl">
-              List jewellery with your cut, packing & delivery baked in. Accept, pack, and ship
-              every prepaid order, and transfer reseller commissions to their bank accounts{' '}
+              List jewellery with one all-inclusive Luxuraa price (packing &amp; delivery included).
+              Accept, pack, and ship every prepaid order, and transfer reseller profits{' '}
               {settings.weeklyPayoutDay.toLowerCase()}.
             </p>
           </div>
@@ -1204,12 +1223,12 @@ export function AdminPortal({
           </div>
 
           <div className="bg-[#FFFBF9] border border-[#E4C8BC] p-5">
-            <p className="text-xs text-[#78523B]">Your Net Cut + Packing/Delivery</p>
+            <p className="text-xs text-[#78523B]">Your Luxuraa Profit</p>
             <p className="mt-2 font-display text-3xl font-medium text-[#15803D] tabular-nums">
               {formatCurrency(metrics.totalAdminCommission)}
             </p>
             <p className="mt-1 text-xs text-[#78523B] tabular-nums">
-              + {formatCurrency(metrics.totalPackingDelivery)} packing & delivery pool
+              Free delivery on orders {formatCurrency(settings.freeShippingThreshold)}+
             </p>
           </div>
 
@@ -1390,9 +1409,9 @@ export function AdminPortal({
                             </span>
                           </div>
                           <div>
-                            <span className="text-[#78523B] block">Pack + Deliv</span>
+                            <span className="text-[#78523B] block">Delivery Fee</span>
                             <span className="font-medium text-[#522B14]">
-                              {formatCurrency(ord.packingTotal + ord.deliveryTotal)}
+                              {ord.shippingFee === 0 ? 'FREE' : formatCurrency(ord.shippingFee)}
                             </span>
                           </div>
                           {ord.resellerId && (
@@ -1664,9 +1683,9 @@ export function AdminPortal({
                   Pending Product Submissions ({pendingSupplierProducts.length})
                 </h2>
                 <p className="text-xs text-[#78523B] mt-1">
-                  Manufacturers & wholesalers submit their factory price in ₹. Add your Admin
-                  Commission, Packing & Delivery below — once approved, every reseller can add it
-                  to their store and sell.
+                  Manufacturers &amp; wholesalers submit their factory price in ₹. Set one
+                  All-Inclusive Luxuraa Price (packing &amp; delivery included) and approve so
+                  every reseller can add their markup and sell.
                 </p>
               </div>
 
@@ -1678,7 +1697,7 @@ export function AdminPortal({
                   </p>
                   <p className="text-xs text-[#78523B]">
                     When a registered manufacturer or wholesaler lists a new jewellery piece, it
-                    will appear here for your commission review.
+                    will appear here for your all-inclusive price approval.
                   </p>
                 </div>
               ) : (
@@ -1686,34 +1705,27 @@ export function AdminPortal({
                   {pendingSupplierProducts.map((piece) => {
                     const defaultDelivery = settings.defaultDeliveryCost ?? 60;
                     const defaultMarkup = settings.defaultMarkupPercent ?? 26.1;
+                    const raw = roundCurrency(piece.supplier.rawWholesaleCost);
+                    const autoCalc = calculateLuxuraaPricing({
+                      supplierCost: raw,
+                      deliveryCost: defaultDelivery,
+                      markupPercent: defaultMarkup,
+                    });
                     const draft = approvalDrafts[piece.id] ?? {
-                      deliveryCharge: String(
-                        piece.supplier.usesCustomDelivery
-                          ? piece.supplier.deliveryCharge
-                          : defaultDelivery
-                      ),
-                      markupPercent: String(
-                        piece.supplier.usesCustomMarkup
-                          ? (piece.supplier.markupPercent ?? defaultMarkup)
-                          : defaultMarkup
+                      allInclusivePrice: String(
+                        piece.supplier.allInclusivePrice ?? autoCalc.resellerPurchasePrice
                       ),
                       suggestedRetail: '',
                     };
-                    const raw = roundCurrency(piece.supplier.rawWholesaleCost);
-                    const deliv = roundCurrency(Math.max(0, Number(draft.deliveryCharge) || 0));
-                    const markupPct = roundCurrency(
-                      Math.max(0, Number(draft.markupPercent) || 0)
+                    const cleanAllIn = roundCurrency(
+                      Math.max(0, Number(draft.allInclusivePrice) || 0)
                     );
-                    const calc = calculateLuxuraaPricing({
-                      supplierCost: raw,
-                      deliveryCost: deliv,
-                      markupPercent: markupPct,
-                    });
+                    const netProfit = roundCurrency(cleanAllIn - raw);
                     const suggestedNum = Number(draft.suggestedRetail);
                     const retail =
                       Number.isFinite(suggestedNum) && suggestedNum > 0
-                        ? roundCurrency(Math.max(calc.resellerPurchasePrice, suggestedNum))
-                        : calc.resellerPurchasePrice;
+                        ? roundCurrency(Math.max(cleanAllIn, suggestedNum))
+                        : cleanAllIn;
 
                     const updateApprovalField = (
                       field: keyof typeof draft,
@@ -1756,7 +1768,7 @@ export function AdminPortal({
                                 Submitted by <strong>{piece.supplier.wholesalerName}</strong> (
                                 {piece.supplier.wholesalerCity}) · Supplier Cost:{' '}
                                 <strong className="text-[#522B14] tabular-nums">
-                                  {formatCurrency(calc.supplierCost)}
+                                  {formatCurrency(raw)}
                                 </strong>
                               </p>
                             </div>
@@ -1764,47 +1776,50 @@ export function AdminPortal({
 
                           <div className="text-left lg:text-right tabular-nums shrink-0">
                             <span className="block text-[11px] text-[#78523B]">
-                              Official Reseller Purchase Price
+                              Luxuraa Price (All-Inclusive)
                             </span>
                             <span className="font-display text-2xl font-medium text-[#522B14]">
-                              {formatCurrency(calc.resellerPurchasePrice)}
+                              {formatCurrency(cleanAllIn)}
                             </span>
-                            <span className="block text-[11px] text-[#15803D] font-medium">
-                              Landed {formatCurrency(calc.landedCost)} + Luxuraa Profit{' '}
-                              {formatCurrency(calc.luxuraaProfit)} ({calc.markupPercent}%)
+                            <span
+                              className={`block text-[11px] font-medium ${
+                                netProfit >= 0 ? 'text-[#15803D]' : 'text-[#7A231E]'
+                              }`}
+                            >
+                              Your Profit (incl. packing &amp; shipping): {netProfit >= 0 ? '+' : ''}
+                              {formatCurrency(netProfit)}
                             </span>
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-[#FDF5F2] border border-[#EFE0D8] p-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#FDF5F2] border border-[#EFE0D8] p-4">
                           <div>
-                            <label className="block text-[11px] text-[#78523B] mb-1">
-                              Delivery Cost (₹) · Default {formatCurrency(defaultDelivery)}
-                            </label>
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <label className="block text-[11px] text-[#78523B]">
+                                Luxuraa Price — All-Inclusive (₹)
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateApprovalField(
+                                    'allInclusivePrice',
+                                    String(autoCalc.resellerPurchasePrice)
+                                  )
+                                }
+                                className="text-[10px] underline text-[#8C5A2B] hover:text-[#522B14] cursor-pointer"
+                              >
+                                Auto {formatCurrency(autoCalc.resellerPurchasePrice)}
+                              </button>
+                            </div>
                             <input
                               type="number"
-                              min={0}
+                              min={1}
                               step="0.01"
-                              value={draft.deliveryCharge}
+                              value={draft.allInclusivePrice}
                               onChange={(e) =>
-                                updateApprovalField('deliveryCharge', e.target.value)
+                                updateApprovalField('allInclusivePrice', e.target.value)
                               }
-                              className="w-full min-h-[38px] px-2.5 text-sm bg-[#FFFBF9] border border-[#DFC1B4] text-[#522B14] tabular-nums"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[11px] text-[#78523B] mb-1">
-                              Luxuraa Markup (%) · Default {defaultMarkup}%
-                            </label>
-                            <input
-                              type="number"
-                              min={0}
-                              step="0.1"
-                              value={draft.markupPercent}
-                              onChange={(e) =>
-                                updateApprovalField('markupPercent', e.target.value)
-                              }
-                              className="w-full min-h-[38px] px-2.5 text-sm font-medium bg-[#FFFBF9] border border-[#DFC1B4] text-[#15803D] tabular-nums"
+                              className="w-full min-h-[38px] px-2.5 text-sm font-medium bg-[#FFFBF9] border border-[#DFC1B4] text-[#522B14] tabular-nums"
                             />
                           </div>
                           <div>
@@ -1813,9 +1828,9 @@ export function AdminPortal({
                             </label>
                             <input
                               type="number"
-                              min={calc.resellerPurchasePrice}
+                              min={cleanAllIn}
                               step="0.01"
-                              placeholder={`e.g. ${Math.ceil(calc.resellerPurchasePrice * 1.45)}`}
+                              placeholder={`e.g. ${Math.ceil(cleanAllIn * 1.45)}`}
                               value={draft.suggestedRetail}
                               onChange={(e) =>
                                 updateApprovalField('suggestedRetail', e.target.value)
@@ -1836,21 +1851,17 @@ export function AdminPortal({
                           </button>
                           <button
                             type="button"
+                            disabled={cleanAllIn <= 0}
                             onClick={() =>
                               onApproveSupplierProduct(piece.id, {
-                                deliveryCharge: calc.deliveryCost,
-                                markupPercent: calc.markupPercent,
+                                allInclusivePrice: cleanAllIn,
                                 suggestedRetail: retail,
-                                usesCustomDelivery:
-                                  Math.abs(calc.deliveryCost - defaultDelivery) > 0.001,
-                                usesCustomMarkup:
-                                  Math.abs(calc.markupPercent - defaultMarkup) > 0.001,
                               })
                             }
-                            className="inline-flex items-center gap-1.5 min-h-[40px] px-5 py-2 text-xs font-medium bg-[#15803D] text-white hover:bg-[#166534] cursor-pointer"
+                            className="inline-flex items-center gap-1.5 min-h-[40px] px-5 py-2 text-xs font-medium bg-[#15803D] text-white hover:bg-[#166534] disabled:opacity-45 cursor-pointer"
                           >
                             <Check className="w-3.5 h-3.5" />
-                            <span>Approve &amp; Lock Official Price</span>
+                            <span>Approve &amp; Publish at {formatCurrency(cleanAllIn)}</span>
                           </button>
                         </div>
                       </div>
@@ -2132,16 +2143,14 @@ export function AdminPortal({
           </div>
         )}
 
-        {/* TAB 2: PRODUCTS, AUTOMATIC PRICING CALCULATOR, EDIT & DELETE */}
+        {/* TAB 2: PRODUCTS, ALL-IN PRICING, EDIT & DELETE */}
         {activeTab === 'catalog' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-0.5">
                 <p className="text-xs text-[#78523B]">
-                  Adjust Supplier Cost, Delivery (default{' '}
-                  {formatCurrency(settings.defaultDeliveryCost ?? 60)}), or Luxuraa Markup (default{' '}
-                  {settings.defaultMarkupPercent ?? 26.1}%) — Official Reseller Purchase Price
-                  recalculates automatically.
+                  Set one all-inclusive <strong>Luxuraa Price</strong> per piece (packing &amp;
+                  delivery baked in). Resellers simply add their markup on top.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3">
@@ -2165,7 +2174,7 @@ export function AdminPortal({
                     className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-medium border border-[#DFC1B4] bg-[#FFFBF9] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5 text-[#8C5A2B]" />
-                    <span>Recalculate Products</span>
+                    <span>Bulk Price Helper</span>
                   </button>
                 )}
                 <button
@@ -2184,28 +2193,26 @@ export function AdminPortal({
                 <thead>
                   <tr className="border-b border-[#E4C8BC] bg-[#FDF5F2] text-xs text-[#78523B]">
                     <th className="py-3 px-4 font-medium">Product (1:1 · 800×800)</th>
-                    <th className="py-3 px-2.5 font-medium text-right">Supplier Cost</th>
-                    <th className="py-3 px-2.5 font-medium text-right">Delivery</th>
-                    <th className="py-3 px-2.5 font-medium text-right">Landed Cost</th>
-                    <th className="py-3 px-2.5 font-medium text-right">Markup %</th>
-                    <th className="py-3 px-2.5 font-medium text-right">Luxuraa Profit</th>
-                    <th className="py-3 px-2.5 font-medium text-right">Official Purchase Price</th>
-                    <th className="py-3 px-3 font-medium">Reseller Store Prices &amp; Earnings</th>
-                    <th className="py-3 px-2.5 font-medium text-center">Stock</th>
+                    <th className="py-3 px-3 font-medium text-right">My Cost (Private)</th>
+                    <th className="py-3 px-3 font-medium text-right">
+                      Luxuraa Price (All-Inclusive)
+                    </th>
+                    <th className="py-3 px-3 font-medium text-right">Your Profit</th>
+                    <th className="py-3 px-3 font-medium">Reseller Store Prices &amp; Profit</th>
+                    <th className="py-3 px-3 font-medium text-center">Stock</th>
                     <th className="py-3 px-4 font-medium text-right">Edit / Delete</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE0D8]">
                   {approvedCatalogProducts.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="py-12 px-6 text-center space-y-3">
+                      <td colSpan={7} className="py-12 px-6 text-center space-y-3">
                         <p className="font-display text-2xl text-[#522B14]">
                           No jewellery products listed yet
                         </p>
                         <p className="text-xs text-[#78523B] max-w-md mx-auto">
                           Add your first live product with Category, Sub-Category, Variants,
-                          Attributes, and Tags so it appears immediately on the storefront and
-                          reseller desks.
+                          Attributes, Tags &amp; your All-Inclusive Luxuraa Price.
                         </p>
                         <button
                           type="button"
@@ -2231,35 +2238,29 @@ export function AdminPortal({
                         );
                       })
                       .map((p) => {
-                        const productMarkup =
-                          p.supplier.markupPercent ?? settings.defaultMarkupPercent ?? 26.1;
+                        const savedAllIn = roundCurrency(
+                          p.supplier.allInclusivePrice ?? p.resellerBasePrice
+                        );
+                        const savedCost = roundCurrency(p.supplier.rawWholesaleCost ?? 0);
                         const draft = pricingDrafts[p.id] ?? {
-                          rawWholesaleCost: String(p.supplier.rawWholesaleCost),
-                          deliveryCharge: String(p.supplier.deliveryCharge),
-                          markupPercent: String(productMarkup),
+                          rawWholesaleCost: String(savedCost),
+                          allInclusivePrice: String(savedAllIn),
                         };
                         const liveRaw = roundCurrency(Math.max(0, Number(draft.rawWholesaleCost) || 0));
-                        const liveDeliv = roundCurrency(Math.max(0, Number(draft.deliveryCharge) || 0));
-                        const liveMarkup = roundCurrency(Math.max(0, Number(draft.markupPercent) || 0));
-                        const liveCalc = calculateLuxuraaPricing({
-                          supplierCost: liveRaw,
-                          deliveryCost: liveDeliv,
-                          markupPercent: liveMarkup,
-                        });
+                        const liveAllIn = roundCurrency(
+                          Math.max(0, Number(draft.allInclusivePrice) || 0)
+                        );
+                        const liveProfit = roundCurrency(liveAllIn - liveRaw);
                         const hasChanges =
-                          Math.abs(liveRaw - p.supplier.rawWholesaleCost) > 0.001 ||
-                          Math.abs(liveDeliv - p.supplier.deliveryCharge) > 0.001 ||
-                          Math.abs(liveMarkup - productMarkup) > 0.001;
+                          Math.abs(liveRaw - savedCost) > 0.001 ||
+                          Math.abs(liveAllIn - savedAllIn) > 0.001;
 
                         const storeEntries = resellers
                           .filter((r) => r.status === 'active')
                           .map((r) => {
                             const l = r.listings.find((item) => item.productId === p.id);
                             if (!l) return null;
-                            const m = calculateResellerStoreMetrics(
-                              l.retailPrice,
-                              liveCalc.resellerPurchasePrice
-                            );
+                            const m = calculateResellerStoreMetrics(l.retailPrice, liveAllIn);
                             return {
                               storeName: r.boutiqueName,
                               sellingPrice: m.sellingPrice,
@@ -2291,87 +2292,70 @@ export function AdminPortal({
                                   />
                                 </div>
                                 <div className="min-w-0">
-                                  <p className="font-medium text-[#522B14] truncate max-w-[190px]">
+                                  <p className="font-medium text-[#522B14] truncate max-w-[200px]">
                                     {p.name}
                                   </p>
-                                  <p className="text-[11px] text-[#8C5A2B] truncate max-w-[190px]">
+                                  <p className="text-[11px] text-[#8C5A2B] truncate max-w-[200px]">
                                     {p.category}
                                     {p.subcategoryName ? ` › ${p.subcategoryName}` : ''}
                                     {p.variants && p.variants.length > 0
                                       ? ` · ${p.variants.length} variants`
                                       : ''}
                                   </p>
-                                  <p className="text-[11px] text-[#78523B] truncate max-w-[190px]">
+                                  <p className="text-[11px] text-[#78523B] truncate max-w-[200px]">
                                     {p.sku} · {p.supplier.wholesalerName}
                                   </p>
                                 </div>
                               </div>
                             </td>
 
-                            <td className="py-3.5 px-2.5 text-right">
+                            <td className="py-3.5 px-3 text-right">
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={draft.rawWholesaleCost}
+                                onChange={(e) => updateField('rawWholesaleCost', e.target.value)}
+                                aria-label={`Private cost for ${p.name}`}
+                                className="w-24 min-h-[34px] px-2 text-xs text-right bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
+                              />
+                            </td>
+
+                            <td className="py-3.5 px-3 text-right">
                               <input
                                 type="number"
                                 min={1}
                                 step="0.01"
-                                value={draft.rawWholesaleCost}
-                                onChange={(e) => updateField('rawWholesaleCost', e.target.value)}
-                                aria-label={`Supplier cost for ${p.name}`}
-                                className="w-18 min-h-[32px] px-2 text-xs text-right bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
+                                value={draft.allInclusivePrice}
+                                onChange={(e) => updateField('allInclusivePrice', e.target.value)}
+                                aria-label={`Luxuraa All-Inclusive price for ${p.name}`}
+                                className="w-24 min-h-[34px] px-2 text-sm text-right font-semibold bg-[#FFFDFC] border border-[#B6824B] text-[#522B14] tabular-nums"
                               />
-                            </td>
-                            <td className="py-3.5 px-2.5 text-right">
-                              <input
-                                type="number"
-                                min={0}
-                                step="0.01"
-                                value={draft.deliveryCharge}
-                                onChange={(e) => updateField('deliveryCharge', e.target.value)}
-                                aria-label={`Delivery cost for ${p.name}`}
-                                className="w-16 min-h-[32px] px-2 text-xs text-right bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
-                              />
-                              {p.supplier.usesCustomDelivery && (
-                                <span className="block text-[10px] text-[#8C5A2B] mt-0.5">
-                                  Custom
+                              {p.price > liveAllIn && (
+                                <span className="block text-[10px] text-[#78523B] mt-0.5 tabular-nums">
+                                  Suggested: {formatCurrency(p.price)}
                                 </span>
                               )}
                             </td>
-                            <td className="py-3.5 px-2.5 text-right tabular-nums text-xs text-[#6E4934]">
-                              {formatCurrency(liveCalc.landedCost)}
+
+                            <td className="py-3.5 px-3 text-right tabular-nums">
+                              <span
+                                className={`text-xs font-semibold ${
+                                  liveProfit >= 0 ? 'text-[#15803D]' : 'text-[#7A231E]'
+                                }`}
+                              >
+                                {liveProfit >= 0 ? '+' : ''}
+                                {formatCurrency(liveProfit)}
+                              </span>
                             </td>
-                            <td className="py-3.5 px-2.5 text-right">
-                              <input
-                                type="number"
-                                min={0}
-                                step="0.1"
-                                value={draft.markupPercent}
-                                onChange={(e) => updateField('markupPercent', e.target.value)}
-                                aria-label={`Luxuraa markup percentage for ${p.name}`}
-                                className="w-16 min-h-[32px] px-2 text-xs text-right bg-[#FFFDFC] border border-[#DFC1B4] text-[#15803D] font-medium tabular-nums"
-                              />
-                              {p.supplier.usesCustomMarkup && (
-                                <span className="block text-[10px] text-[#8C5A2B] mt-0.5">
-                                  Custom
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-3.5 px-2.5 text-right tabular-nums text-xs font-medium text-[#15803D]">
-                              +{formatCurrency(liveCalc.luxuraaProfit)}
-                            </td>
-                            <td className="py-3.5 px-2.5 text-right tabular-nums">
-                              <p className="font-semibold text-[#522B14]">
-                                {formatCurrency(liveCalc.resellerPurchasePrice)}
-                              </p>
-                              <p className="text-[10px] text-[#78523B]">
-                                Suggested: {formatCurrency(p.price)}
-                              </p>
-                            </td>
+
                             <td className="py-3.5 px-3 text-xs align-middle">
                               {storeEntries.length === 0 ? (
                                 <span className="text-[11px] text-[#9E7B67]">
                                   Not listed by stores yet
                                 </span>
                               ) : (
-                                <div className="space-y-1 max-w-[200px]">
+                                <div className="space-y-1 max-w-[210px]">
                                   {storeEntries.slice(0, 3).map((entry) => (
                                     <div
                                       key={entry.storeName}
@@ -2396,7 +2380,8 @@ export function AdminPortal({
                                 </div>
                               )}
                             </td>
-                            <td className="py-3.5 px-2.5 text-center">
+
+                            <td className="py-3.5 px-3 text-center">
                               <div className="inline-flex items-center border border-[#DFC1B4] bg-[#FFFDFC]">
                                 <button
                                   type="button"
@@ -2424,22 +2409,16 @@ export function AdminPortal({
                                 </button>
                               </div>
                             </td>
+
                             <td className="py-3.5 px-4 text-right whitespace-nowrap">
                               <div className="inline-flex items-center gap-2">
-                                {hasChanges && (
+                                {hasChanges && liveAllIn > 0 && (
                                   <button
                                     type="button"
                                     onClick={() => {
                                       onUpdateProductPricing(p.id, {
-                                        rawWholesaleCost: Math.max(1, liveRaw),
-                                        deliveryCharge: Math.max(0, liveDeliv),
-                                        markupPercent: Math.max(0, liveMarkup),
-                                        usesCustomDelivery:
-                                          Math.abs(liveDeliv - (settings.defaultDeliveryCost ?? 60)) >
-                                          0.001,
-                                        usesCustomMarkup:
-                                          Math.abs(liveMarkup - (settings.defaultMarkupPercent ?? 26.1)) >
-                                          0.001,
+                                        allInclusivePrice: liveAllIn,
+                                        rawWholesaleCost: liveRaw,
                                       });
                                       setPricingDrafts((prev) => {
                                         const next = {...prev};
@@ -3085,43 +3064,43 @@ export function AdminPortal({
                 <div className="flex items-center gap-2 text-[#522B14]">
                   <ShieldCheck className="w-4 h-4 text-[#8C5A2B]" />
                   <h3 className="text-sm font-medium">
-                    Global Pricing Defaults, Domain, Return &amp; Payout Rules
+                    Delivery Rules (₹699+ Free), Domain, Return &amp; Payout Policies
                   </h3>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   <div>
                     <label
-                      htmlFor="set-def-deliv"
+                      htmlFor="set-free-thresh"
                       className="block text-xs text-[#78523B] mb-1.5"
                     >
-                      Default Delivery Cost (₹)
+                      Free Delivery Above (₹)
                     </label>
                     <input
-                      id="set-def-deliv"
+                      id="set-free-thresh"
                       type="number"
                       min={0}
-                      step="0.01"
-                      value={defaultDeliveryCostDraft}
-                      onChange={(e) => setDefaultDeliveryCostDraft(e.target.value)}
-                      className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
+                      step="1"
+                      value={freeShippingThresholdDraft}
+                      onChange={(e) => setFreeShippingThresholdDraft(e.target.value)}
+                      className="w-full min-h-[40px] px-3 py-2 text-sm font-medium bg-[#FFFDFC] border border-[#B6824B] text-[#15803D] tabular-nums"
                     />
                   </div>
                   <div>
                     <label
-                      htmlFor="set-def-markup"
+                      htmlFor="set-ship-fee"
                       className="block text-xs text-[#78523B] mb-1.5"
                     >
-                      Default Luxuraa Markup (%)
+                      Delivery Fee Under Threshold (₹)
                     </label>
                     <input
-                      id="set-def-markup"
+                      id="set-ship-fee"
                       type="number"
                       min={0}
-                      step="0.1"
-                      value={defaultMarkupPercentDraft}
-                      onChange={(e) => setDefaultMarkupPercentDraft(e.target.value)}
-                      className="w-full min-h-[40px] px-3 py-2 text-sm font-medium bg-[#FFFDFC] border border-[#DFC1B4] text-[#15803D] tabular-nums"
+                      step="1"
+                      value={standardShippingFeeDraft}
+                      onChange={(e) => setStandardShippingFeeDraft(e.target.value)}
+                      className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
                     />
                   </div>
                   <div>
@@ -3150,7 +3129,7 @@ export function AdminPortal({
                       className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
                     />
                   </div>
-                  <div className="sm:col-span-2">
+                  <div>
                     <label htmlFor="set-day" className="block text-xs text-[#78523B] mb-1.5">
                       Weekly Bank Payout Day
                     </label>
@@ -3162,31 +3141,68 @@ export function AdminPortal({
                       className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
                     />
                   </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label
+                        htmlFor="set-def-deliv"
+                        className="block text-[11px] text-[#78523B] mb-1.5"
+                      >
+                        Helper Deliv (₹)
+                      </label>
+                      <input
+                        id="set-def-deliv"
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={defaultDeliveryCostDraft}
+                        onChange={(e) => setDefaultDeliveryCostDraft(e.target.value)}
+                        className="w-full min-h-[40px] px-2.5 py-2 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="set-def-markup"
+                        className="block text-[11px] text-[#78523B] mb-1.5"
+                      >
+                        Helper Margin (%)
+                      </label>
+                      <input
+                        id="set-def-markup"
+                        type="number"
+                        min={0}
+                        step="0.1"
+                        value={defaultMarkupPercentDraft}
+                        onChange={(e) => setDefaultMarkupPercentDraft(e.target.value)}
+                        className="w-full min-h-[40px] px-2.5 py-2 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 <div className="text-xs text-[#6E4934] bg-[#FDF5F2] border border-[#EFE0D8] p-3.5 space-y-1">
                   <p className="font-medium text-[#522B14]">
-                    Protected Pricing &amp; Checkout Policies:
+                    Active Customer &amp; Reseller Policies:
                   </p>
                   <p>
-                    • Existing product prices are never silently overwritten when defaults change —
-                    use <strong>Recalculate Products</strong> in the Products tab with confirmation.
+                    • Orders <strong>₹{freeShippingThresholdDraft || 699}+</strong> get FREE Pan-India
+                    Delivery; orders under that pay{' '}
+                    <strong>₹{standardShippingFeeDraft || 0}</strong> (reseller profits are never
+                    reduced).
+                  </p>
+                  <p>
+                    • Existing product prices are never silently overwritten when defaults change.
                   </p>
                   <p>• Prepaid Only — Cash on Delivery (COD) is disabled across all stores.</p>
-                  <p>
-                    • All Sales Final — Returns or replacements are approved only for damaged
-                    items with unboxing proof.
-                  </p>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                   {settingsSaved ? (
                     <span className="text-xs font-medium text-[#15803D]">
-                      Pricing defaults &amp; policies saved (existing products unchanged).
+                      Delivery rules &amp; policies saved across storefronts.
                     </span>
                   ) : (
                     <span className="text-xs text-[#78523B]">
-                      Applies to new products immediately.
+                      Applies to cart &amp; checkout immediately.
                     </span>
                   )}
                   <div className="flex items-center gap-2.5">
@@ -3201,14 +3217,14 @@ export function AdminPortal({
                         }}
                         className="min-h-[40px] px-4 py-2 text-xs font-medium border border-[#DFC1B4] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer"
                       >
-                        Review &amp; Recalculate Products
+                        Bulk Price Helper
                       </button>
                     )}
                     <button
                       type="submit"
                       className="min-h-[40px] px-5 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer"
                     >
-                      Save Rules &amp; Defaults
+                      Save Rules &amp; Settings
                     </button>
                   </div>
                 </div>
@@ -3944,155 +3960,147 @@ export function AdminPortal({
                 </div>
               </div>
 
-              {/* 8. Luxuraa Automatic Product Pricing Calculator */}
+              {/* 8. Simple All-Inclusive Luxuraa Pricing */}
               <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-4 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Calculator className="w-4 h-4 text-[#8C5A2B]" />
                     <p className="text-xs font-medium text-[#522B14]">
-                      Luxuraa Automatic Product Pricing Calculator (Admin Only)
+                      Luxuraa Price (All-Inclusive — Packing &amp; Delivery Included)
                     </p>
                   </div>
-                  <span className="text-[11px] text-[#78523B]">
-                    Defaults: Delivery {formatCurrency(settings.defaultDeliveryCost ?? 60)} · Markup{' '}
-                    {settings.defaultMarkupPercent ?? 26.1}%
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowCalcHelper((prev) => !prev)}
+                    className="text-[11px] font-medium text-[#8C5A2B] underline underline-offset-2 hover:text-[#522B14] cursor-pointer"
+                  >
+                    {showCalcHelper
+                      ? 'Hide Pricing Helper'
+                      : 'Need help pricing? (+₹60 + 26.1% helper)'}
+                  </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label htmlFor="wh-raw" className="block text-[11px] text-[#78523B] mb-1">
-                      1. Supplier / Wholesale Cost (₹)
+                    <label
+                      htmlFor="wh-all-in"
+                      className="block text-xs font-medium text-[#522B14] mb-1"
+                    >
+                      Luxuraa Price — All-Inclusive (₹) *
                     </label>
                     <input
-                      id="wh-raw"
+                      id="wh-all-in"
                       type="number"
                       min={1}
                       step="0.01"
                       required
-                      value={newRawCost}
-                      onChange={(e) => setNewRawCost(e.target.value)}
-                      className="w-full min-h-[38px] px-2.5 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
+                      value={newAllInclusivePrice}
+                      onChange={(e) => setNewAllInclusivePrice(e.target.value)}
+                      placeholder="e.g. 580"
+                      className="w-full min-h-[42px] px-3 py-1.5 text-base font-semibold bg-[#FFFDFC] border border-[#B6824B] text-[#522B14] tabular-nums focus:outline-none focus:border-[#5A3118]"
                     />
+                    <p className="mt-1 text-[11px] text-[#78523B]">
+                      Includes box &amp; shipping. Resellers only see this price and add their
+                      markup.
+                    </p>
                   </div>
+
                   <div>
-                    <div className="flex items-center justify-between gap-1 mb-1">
-                      <label htmlFor="wh-deliv" className="text-[11px] text-[#78523B]">
-                        2. Delivery Cost (₹)
-                      </label>
-                      {Math.abs(
-                        (Number(newDeliveryCharge) || 0) - (settings.defaultDeliveryCost ?? 60)
-                      ) > 0.001 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setNewDeliveryCharge(String(settings.defaultDeliveryCost ?? 60))
-                          }
-                          className="text-[10px] underline text-[#8C5A2B] hover:text-[#522B14] cursor-pointer"
-                        >
-                          Reset ₹{settings.defaultDeliveryCost ?? 60}
-                        </button>
-                      )}
-                    </div>
+                    <label htmlFor="wh-raw" className="block text-xs text-[#78523B] mb-1">
+                      My Cost (Private, ₹ — Optional)
+                    </label>
                     <input
-                      id="wh-deliv"
+                      id="wh-raw"
                       type="number"
                       min={0}
                       step="0.01"
-                      required
-                      value={newDeliveryCharge}
-                      onChange={(e) => setNewDeliveryCharge(e.target.value)}
-                      className="w-full min-h-[38px] px-2.5 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
+                      value={newRawCost}
+                      onChange={(e) => setNewRawCost(e.target.value)}
+                      placeholder="e.g. 400"
+                      className="w-full min-h-[42px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
                     />
+                    <p className="mt-1 text-[11px] text-[#78523B]">
+                      Private to Admin only — never visible to resellers or shoppers.
+                    </p>
                   </div>
+                </div>
+
+                {/* Live Admin Profit Strip */}
+                <div className="bg-[#FFFBF9] border border-[#DFC1B4] p-3 flex flex-wrap items-center justify-between gap-4 text-xs tabular-nums">
                   <div>
-                    <div className="flex items-center justify-between gap-1 mb-1">
-                      <label htmlFor="wh-markup" className="text-[11px] text-[#78523B]">
-                        3. Luxuraa Markup (%)
-                      </label>
-                      {Math.abs(
-                        (Number(newMarkupPercent) || 0) - (settings.defaultMarkupPercent ?? 26.1)
-                      ) > 0.001 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setNewMarkupPercent(String(settings.defaultMarkupPercent ?? 26.1))
-                          }
-                          className="text-[10px] underline text-[#8C5A2B] hover:text-[#522B14] cursor-pointer"
-                        >
-                          Reset {settings.defaultMarkupPercent ?? 26.1}%
-                        </button>
-                      )}
-                    </div>
-                    <input
-                      id="wh-markup"
-                      type="number"
-                      min={0}
-                      step="0.1"
-                      required
-                      value={newMarkupPercent}
-                      onChange={(e) => setNewMarkupPercent(e.target.value)}
-                      className="w-full min-h-[38px] px-2.5 py-1.5 text-sm font-medium bg-[#FFFDFC] border border-[#DFC1B4] text-[#15803D] tabular-nums"
-                    />
-                  </div>
-                </div>
-
-                {/* Live Calculator Preview Breakdown */}
-                <div className="bg-[#FFFBF9] border border-[#DFC1B4] p-3.5 space-y-2 text-xs tabular-nums">
-                  <p className="text-[11px] font-medium text-[#8C5A2B]">
-                    Live Official Pricing Preview
-                  </p>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                    <div>
-                      <span className="block text-[11px] text-[#78523B]">Supplier Cost</span>
-                      <span className="font-medium text-[#522B14]">
-                        {formatCurrency(liveModalPricing.supplierCost)}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block text-[11px] text-[#78523B]">Delivery Cost</span>
-                      <span className="font-medium text-[#522B14]">
-                        {formatCurrency(liveModalPricing.deliveryCost)}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block text-[11px] text-[#78523B]">
-                        Landed Cost (Supplier + Delivery)
-                      </span>
-                      <span className="font-medium text-[#522B14]">
-                        {formatCurrency(liveModalPricing.landedCost)}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block text-[11px] text-[#78523B]">Luxuraa Markup %</span>
-                      <span className="font-medium text-[#522B14]">
-                        {liveModalPricing.markupPercent}%
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block text-[11px] text-[#78523B]">Luxuraa Profit</span>
-                      <span className="font-semibold text-[#15803D]">
-                        {formatCurrency(liveModalPricing.luxuraaProfit)}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block text-[11px] text-[#78523B]">
-                        Final Reseller Purchase Price
-                      </span>
-                      <span className="text-base font-semibold text-[#522B14]">
-                        {formatCurrency(liveModalPricing.resellerPurchasePrice)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-[#E4C8BC] text-xs tabular-nums">
-                  <span className="text-[#6E4934]">
-                    Locked Official Purchase Price:{' '}
+                    <span className="text-[#78523B]">Luxuraa Price (All-In): </span>
                     <strong className="text-base text-[#522B14]">
                       {formatCurrency(computedNewBasePrice)}
                     </strong>
-                  </span>
+                  </div>
+                  <div>
+                    <span className="text-[#78523B]">Your Private Cost: </span>
+                    <strong className="text-[#522B14]">
+                      {formatCurrency(Math.max(0, Number(newRawCost) || 0))}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-[#78523B]">Your Net Profit: </span>
+                    <strong
+                      className={`text-sm ${
+                        computedNetProfit >= 0 ? 'text-[#15803D]' : 'text-[#7A231E]'
+                      }`}
+                    >
+                      {computedNetProfit >= 0 ? '+' : ''}
+                      {formatCurrency(computedNetProfit)}
+                    </strong>
+                  </div>
+                </div>
+
+                {/* Optional Collapsible Helper */}
+                {showCalcHelper && (
+                  <div className="bg-[#FFFBF9] border border-[#B6824B]/60 p-3.5 space-y-3 text-xs">
+                    <p className="font-medium text-[#522B14]">
+                      Optional Calculator Helper (Cost + Delivery + Markup %)
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                      <div>
+                        <label htmlFor="wh-deliv" className="block text-[11px] text-[#78523B] mb-1">
+                          Delivery Allowance (₹)
+                        </label>
+                        <input
+                          id="wh-deliv"
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={newDeliveryCharge}
+                          onChange={(e) => setNewDeliveryCharge(e.target.value)}
+                          className="w-full min-h-[36px] px-2.5 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="wh-markup" className="block text-[11px] text-[#78523B] mb-1">
+                          Markup (%)
+                        </label>
+                        <input
+                          id="wh-markup"
+                          type="number"
+                          min={0}
+                          step="0.1"
+                          value={newMarkupPercent}
+                          onChange={(e) => setNewMarkupPercent(e.target.value)}
+                          className="w-full min-h-[36px] px-2.5 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#15803D] font-medium tabular-nums"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNewAllInclusivePrice(String(liveModalPricing.resellerPurchasePrice))
+                        }
+                        className="min-h-[36px] px-3 py-1.5 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer tabular-nums"
+                      >
+                        Use {formatCurrency(liveModalPricing.resellerPurchasePrice)}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-[#E4C8BC] text-xs tabular-nums">
                   <div className="flex flex-wrap items-center gap-3">
                     <label htmlFor="wh-retail" className="text-[#78523B]">
                       Suggested Retail (₹, optional):
@@ -4102,10 +4110,13 @@ export function AdminPortal({
                       type="number"
                       min={computedNewBasePrice}
                       step="0.01"
+                      placeholder={`e.g. ${Math.ceil(computedNewBasePrice + 250)}`}
                       value={newSuggestedRetail}
                       onChange={(e) => setNewSuggestedRetail(e.target.value)}
-                      className="w-24 min-h-[34px] px-2 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                      className="w-28 min-h-[34px] px-2 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
                     />
+                  </div>
+                  <div className="flex items-center gap-2">
                     <label htmlFor="wh-stock" className="text-[#78523B]">
                       {variantRows.length > 0 ? 'Variant Stock Sum:' : 'Stock:'}
                     </label>
@@ -4789,7 +4800,7 @@ export function AdminPortal({
                   </h3>
                   <p className="text-xs text-[#78523B]">
                     Toggle pieces shown in {managedStore.boutiqueName} and adjust retail selling
-                    prices above the Luxuraa base price.
+                    prices above the all-inclusive Luxuraa price.
                   </p>
                 </div>
                 <input
@@ -4842,8 +4853,8 @@ export function AdminPortal({
                           <div className="min-w-0">
                             <p className="font-medium text-[#522B14] truncate">{piece.name}</p>
                             <p className="text-[#78523B] tabular-nums">
-                              {piece.sku} · Purchase {formatCurrency(piece.resellerBasePrice)} ·
-                              Earnings{' '}
+                              {piece.sku} · Luxuraa Price {formatCurrency(piece.resellerBasePrice)} (All-In) ·
+                              Your Profit{' '}
                               <span className="text-[#15803D] font-medium">
                                 +{formatCurrency(metrics.resellerEarnings)} ({metrics.marginPercent}%)
                               </span>

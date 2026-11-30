@@ -74,13 +74,18 @@ export function CartDrawer({
   const subtotal = roundCurrency(
     items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
   );
+  const threshold = roundCurrency(Math.max(0, settings.freeShippingThreshold));
+  const stdFee = roundCurrency(Math.max(0, settings.standardShippingFee));
   const shipping =
     subtotal === 0
       ? 0
-      : settings.standardShippingFee > 0 &&
-          (settings.freeShippingThreshold <= 0 || subtotal < settings.freeShippingThreshold)
-        ? roundCurrency(settings.standardShippingFee)
+      : stdFee > 0 && (threshold <= 0 || subtotal < threshold)
+        ? stdFee
         : 0;
+  const amountForFreeShipping =
+    threshold > 0 && stdFee > 0 ? Math.max(0, roundCurrency(threshold - subtotal)) : 0;
+  const freeProgressPct =
+    threshold > 0 ? Math.min(100, Math.round((subtotal / threshold) * 100)) : 100;
   const total = roundCurrency(subtotal + shipping);
 
   const handleCheckoutSubmit = (e: FormEvent) => {
@@ -186,11 +191,29 @@ export function CartDrawer({
               </div>
             ) : (
               <>
-                <div className="px-6 py-3 bg-[#F8E6DF] border-b border-[#E4C8BC] text-xs text-[#522B14] flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-[#8C5A2B] shrink-0" aria-hidden="true" />
-                  <span>
-                    Insured delivery & blush packing included · Prepaid only (No COD)
-                  </span>
+                <div className="px-6 py-3 bg-[#F8E6DF] border-b border-[#E4C8BC] text-xs text-[#522B14] space-y-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-[#8C5A2B] shrink-0" aria-hidden="true" />
+                    <span>
+                      {stdFee <= 0
+                        ? `FREE Pan-India Delivery · Prepaid only (No COD)`
+                        : threshold > 0 && amountForFreeShipping === 0
+                          ? `FREE Pan-India Delivery Unlocked (${formatCurrency(threshold)}+) · Prepaid only (No COD)`
+                          : threshold > 0
+                            ? `Add ${formatCurrency(amountForFreeShipping)} more for FREE Pan-India Delivery (Free above ${formatCurrency(threshold)}) · Prepaid only`
+                            : `Delivery ${formatCurrency(stdFee)} · Prepaid only (No COD)`}
+                    </span>
+                  </div>
+                  {threshold > 0 && stdFee > 0 && (
+                    <div className="w-full h-1.5 bg-[#E4C8BC] overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-300 ${
+                          amountForFreeShipping === 0 ? 'bg-[#15803D]' : 'bg-[#8C5A2B]'
+                        }`}
+                        style={{width: `${freeProgressPct}%`}}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex-1 overflow-y-auto px-6 divide-y divide-[#EFE0D8]">
@@ -276,9 +299,15 @@ export function CartDrawer({
                       </span>
                     </div>
                     <div className="flex justify-between text-[#78523B]">
-                      <span>Packing & Insured Delivery ({BRAND_NAME})</span>
+                      <span>Delivery</span>
                       <span className="tabular-nums text-[#522B14]">
-                        {shipping === 0 ? 'Included' : formatCurrency(shipping)}
+                        {shipping === 0 ? (
+                          <span className="text-[#15803D] font-medium">FREE</span>
+                        ) : threshold > 0 ? (
+                          `${formatCurrency(shipping)} (Free above ${formatCurrency(threshold)})`
+                        ) : (
+                          formatCurrency(shipping)
+                        )}
                       </span>
                     </div>
                     <div className="flex justify-between text-base font-medium text-[#522B14] pt-2 border-t border-[#E4C8BC]">
@@ -541,7 +570,19 @@ export function CartDrawer({
                   </li>
                 ))}
               </ul>
-              <div className="pt-3 border-t border-[#E4C8BC] flex justify-between text-base font-medium text-[#522B14]">
+              <div className="pt-3 border-t border-[#E4C8BC] space-y-1.5 text-xs text-[#78523B] tabular-nums">
+                <div className="flex justify-between">
+                  <span>Subtotal</span>
+                  <span className="text-[#522B14]">{formatCurrency(receipt.retailSubtotal)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Delivery</span>
+                  <span className={receipt.shippingFee === 0 ? 'text-[#15803D] font-medium' : 'text-[#522B14]'}>
+                    {receipt.shippingFee === 0 ? 'FREE' : formatCurrency(receipt.shippingFee)}
+                  </span>
+                </div>
+              </div>
+              <div className="pt-2 border-t border-[#E4C8BC] flex justify-between text-base font-medium text-[#522B14]">
                 <span>Total Paid</span>
                 <span className="tabular-nums">{formatCurrency(receipt.grandTotal)}</span>
               </div>

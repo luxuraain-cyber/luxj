@@ -146,6 +146,20 @@ function loadInitialState(): PersistedPlatformState {
         ? [catuDefault, ...normalizedResellers]
         : normalizedResellers;
 
+    const mergedSettings: PlatformSettings = {
+      ...DEFAULT_PLATFORM_SETTINGS,
+      ...(parsed.settings ?? {}),
+    };
+    const shouldApply699Default =
+      parsed.settings?.standardShippingFee === 0 &&
+      parsed.settings?.freeShippingThreshold === 0 &&
+      window.localStorage.getItem('luxuraa_shipping_699_v1') !== 'applied';
+    if (shouldApply699Default) {
+      mergedSettings.standardShippingFee = 60;
+      mergedSettings.freeShippingThreshold = 699;
+      window.localStorage.setItem('luxuraa_shipping_699_v1', 'applied');
+    }
+
     return {
       products: Array.isArray(parsed.products) ? parsed.products : INITIAL_CATALOG_PIECES,
       resellers: resellersWithCatu,
@@ -160,10 +174,7 @@ function loadInitialState(): PersistedPlatformState {
       damageClaims: Array.isArray(parsed.damageClaims)
         ? parsed.damageClaims
         : INITIAL_DAMAGE_CLAIMS,
-      settings: {
-        ...DEFAULT_PLATFORM_SETTINGS,
-        ...(parsed.settings ?? {}),
-      },
+      settings: mergedSettings,
       taxonomy: {
         categories:
           parsed.taxonomy?.categories && Object.keys(parsed.taxonomy.categories).length > 0
@@ -650,6 +661,12 @@ export default function App() {
     );
 
     const retailSubtotal = roundCurrency(cleanSellingPrice * payload.quantity);
+    const shippingFee =
+      settings.standardShippingFee > 0 &&
+      (settings.freeShippingThreshold <= 0 || retailSubtotal < settings.freeShippingThreshold)
+        ? roundCurrency(settings.standardShippingFee)
+        : 0;
+    const grandTotal = roundCurrency(retailSubtotal + shippingFee);
     const resellerBaseTotal = roundCurrency(payload.piece.resellerBasePrice * payload.quantity);
     const rawWholesaleTotal = roundCurrency(
       payload.piece.supplier.rawWholesaleCost * payload.quantity
@@ -710,8 +727,8 @@ export default function App() {
       retailSubtotal,
       ownerMarkupProfit: adminCommissionTotal,
       sellerEarnings,
-      shippingFee: 0,
-      grandTotal: retailSubtotal,
+      shippingFee,
+      grandTotal,
       fulfillmentStatus: 'new',
       courierName: '',
       trackingNumber: '',
@@ -890,7 +907,7 @@ export default function App() {
     const cleanPrice = roundCurrency(retailPrice);
     if (piece && cleanPrice < piece.resellerBasePrice) {
       showToast(
-        `Selling price cannot be below Official Luxuraa Purchase Price (${formatCurrency(piece.resellerBasePrice)})`
+        `Selling price cannot be below Luxuraa Price (${formatCurrency(piece.resellerBasePrice)})`
       );
       return;
     }
@@ -915,7 +932,7 @@ export default function App() {
     const cleanPrice = roundCurrency(retailPrice);
     if (piece && cleanPrice < piece.resellerBasePrice) {
       showToast(
-        `Selling price cannot be below Official Luxuraa Purchase Price (${formatCurrency(piece.resellerBasePrice)})`
+        `Selling price cannot be below Luxuraa Price (${formatCurrency(piece.resellerBasePrice)})`
       );
       return;
     }
@@ -991,17 +1008,57 @@ export default function App() {
   const handleUpdateProductPricing = (
     productId: string,
     pricing: {
+      allInclusivePrice?: number;
       rawWholesaleCost: number;
-      deliveryCharge: number;
-      markupPercent: number;
+      deliveryCharge?: number;
+      markupPercent?: number;
       usesCustomDelivery?: boolean;
       usesCustomMarkup?: boolean;
     }
   ) => {
+    const hasDirectPrice =
+      pricing.allInclusivePrice !== undefined &&
+      Number.isFinite(pricing.allInclusivePrice) &&
+      pricing.allInclusivePrice > 0;
+
+    if (hasDirectPrice) {
+      const cleanAllIn = roundCurrency(pricing.allInclusivePrice!);
+      const cleanCost = roundCurrency(Math.max(0, pricing.rawWholesaleCost || 0));
+      const netProfit = roundCurrency(cleanAllIn - cleanCost);
+      const effectiveMarkup =
+        cleanCost > 0 ? roundCurrency((Math.max(0, netProfit) / cleanCost) * 100) : 0;
+
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === productId
+            ? {
+                ...p,
+                resellerBasePrice: cleanAllIn,
+                supplier: {
+                  ...p.supplier,
+                  rawWholesaleCost: cleanCost,
+                  allInclusivePrice: cleanAllIn,
+                  deliveryCharge: 0,
+                  markupPercent: effectiveMarkup,
+                  landedCost: cleanCost,
+                  luxuraaProfit: netProfit,
+                  adminCommission: netProfit,
+                  packingCharge: 0,
+                  usesCustomDelivery: true,
+                  usesCustomMarkup: true,
+                },
+              }
+            : p
+        )
+      );
+      showToast(`Updated Luxuraa Price (All-Inclusive): ${formatCurrency(cleanAllIn)}`);
+      return;
+    }
+
     const calc = calculateLuxuraaPricing({
       supplierCost: pricing.rawWholesaleCost,
-      deliveryCost: pricing.deliveryCharge,
-      markupPercent: pricing.markupPercent,
+      deliveryCost: pricing.deliveryCharge ?? settings.defaultDeliveryCost,
+      markupPercent: pricing.markupPercent ?? settings.defaultMarkupPercent,
     });
     const usesCustomDelivery =
       pricing.usesCustomDelivery ??
@@ -1018,6 +1075,7 @@ export default function App() {
               resellerBasePrice: calc.resellerPurchasePrice,
               supplier: {
                 ...p.supplier,
+                allInclusivePrice: calc.resellerPurchasePrice,
                 rawWholesaleCost: calc.supplierCost,
                 deliveryCharge: calc.deliveryCost,
                 markupPercent: calc.markupPercent,
@@ -1032,9 +1090,7 @@ export default function App() {
           : p
       )
     );
-    showToast(
-      `Updated pricing — Official Reseller Purchase Price: ${formatCurrency(calc.resellerPurchasePrice)}`
-    );
+    showToast(`Updated Luxuraa Price: ${formatCurrency(calc.resellerPurchasePrice)}`);
   };
 
   const handleRecalculateProductsPricing = (
@@ -1332,8 +1388,9 @@ export default function App() {
   const handleApproveSupplierProduct = (
     productId: string,
     pricing: {
-      deliveryCharge: number;
-      markupPercent: number;
+      allInclusivePrice?: number;
+      deliveryCharge?: number;
+      markupPercent?: number;
       suggestedRetail: number;
       usesCustomDelivery?: boolean;
       usesCustomMarkup?: boolean;
@@ -1342,10 +1399,44 @@ export default function App() {
     setProducts((prev) =>
       prev.map((p) => {
         if (p.id !== productId) return p;
+        if (
+          pricing.allInclusivePrice !== undefined &&
+          Number.isFinite(pricing.allInclusivePrice) &&
+          pricing.allInclusivePrice > 0
+        ) {
+          const allIn = roundCurrency(pricing.allInclusivePrice);
+          const rawCost = roundCurrency(Math.max(0, p.supplier.rawWholesaleCost));
+          const netProfit = roundCurrency(allIn - rawCost);
+          const effectiveMarkup =
+            rawCost > 0 ? roundCurrency((Math.max(0, netProfit) / rawCost) * 100) : 0;
+
+          return {
+            ...p,
+            active: true,
+            approvalStatus: 'approved',
+            availability: 'In Stock · Free Delivery ₹699+',
+            resellerBasePrice: allIn,
+            price: roundCurrency(pricing.suggestedRetail > 0 ? pricing.suggestedRetail : allIn),
+            supplier: {
+              ...p.supplier,
+              allInclusivePrice: allIn,
+              rawWholesaleCost: rawCost,
+              deliveryCharge: 0,
+              markupPercent: effectiveMarkup,
+              landedCost: rawCost,
+              luxuraaProfit: netProfit,
+              adminCommission: netProfit,
+              packingCharge: 0,
+              usesCustomDelivery: true,
+              usesCustomMarkup: true,
+            },
+          };
+        }
+
         const calc = calculateLuxuraaPricing({
           supplierCost: p.supplier.rawWholesaleCost,
-          deliveryCost: pricing.deliveryCharge,
-          markupPercent: pricing.markupPercent,
+          deliveryCost: pricing.deliveryCharge ?? settings.defaultDeliveryCost,
+          markupPercent: pricing.markupPercent ?? settings.defaultMarkupPercent,
         });
         const usesCustomDelivery =
           pricing.usesCustomDelivery ??
@@ -1358,13 +1449,14 @@ export default function App() {
           ...p,
           active: true,
           approvalStatus: 'approved',
-          availability: 'In Stock · Pan-India Delivery Included',
+          availability: 'In Stock · Free Delivery ₹699+',
           resellerBasePrice: calc.resellerPurchasePrice,
           price: roundCurrency(
             pricing.suggestedRetail > 0 ? pricing.suggestedRetail : calc.resellerPurchasePrice
           ),
           supplier: {
             ...p.supplier,
+            allInclusivePrice: calc.resellerPurchasePrice,
             rawWholesaleCost: calc.supplierCost,
             deliveryCharge: calc.deliveryCost,
             markupPercent: calc.markupPercent,
@@ -1378,7 +1470,7 @@ export default function App() {
         };
       })
     );
-    showToast('Product approved with Luxuraa automatic pricing and published to resellers');
+    showToast('Product approved with All-Inclusive Luxuraa Price and published to resellers');
   };
 
   const handleRejectSupplierProduct = (productId: string) => {
@@ -1602,7 +1694,10 @@ export default function App() {
               setActiveView('storefront');
               window.scrollTo({top: 0, behavior: 'smooth'});
             }}
-            onSaveSettings={setSettings}
+            onSaveSettings={(nextSettings) => {
+              window.localStorage.setItem('luxuraa_shipping_699_v1', 'applied');
+              setSettings(nextSettings);
+            }}
             taxonomy={taxonomy}
             onUpdateTaxonomy={setTaxonomy}
             onResetDemoData={handleResetDemoData}
@@ -1628,8 +1723,11 @@ export default function App() {
                   </h1>
                   <p className="mt-5 text-[15px] sm:text-base text-[#6E4934] leading-relaxed max-w-lg">
                     Luxury artificial jewellery in triple-micron 18K gold-vermeil with 57-facet AAA
-                    cubic zirconia. Prepaid checkout with blush velvet packing and insured delivery
-                    shipped directly by {BRAND_NAME}.
+                    cubic zirconia. Prepaid checkout in a blush velvet gift box —{' '}
+                    {settings.freeShippingThreshold > 0
+                      ? `free Pan-India delivery on orders ${formatCurrency(settings.freeShippingThreshold)}+`
+                      : 'Pan-India insured delivery'}
+                    .
                   </p>
 
                   <div className="mt-8 flex flex-wrap items-center gap-6">
@@ -1709,7 +1807,11 @@ export default function App() {
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span>Prepaid Only (No COD)</span>
                   <span aria-hidden="true">·</span>
-                  <span>Packing & Insured Delivery Included</span>
+                  <span>
+                    {settings.freeShippingThreshold > 0
+                      ? `Free Delivery on Orders ${formatCurrency(settings.freeShippingThreshold)}+`
+                      : 'Free Pan-India Delivery'}
+                  </span>
                   <span aria-hidden="true">·</span>
                   <span>Returns Only for Damaged Items</span>
                 </div>
@@ -2197,6 +2299,7 @@ export default function App() {
       <ProductDetailModal
         piece={activePiece}
         isSaved={activePiece ? savedIds.includes(activePiece.id) : false}
+        settings={settings}
         onClose={() => setActivePiece(null)}
         onAddToCart={handleAddToCart}
         onToggleSave={handleToggleSave}
