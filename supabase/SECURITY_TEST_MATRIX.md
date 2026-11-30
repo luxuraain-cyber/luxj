@@ -1,6 +1,6 @@
 # Luxuraa Database Security Test Matrix
 
-This document maps the access rules enforced by migrations `0001`–`0005` directly to the assertions executed in `supabase/rls_verification_tests.sql` and the read-only structural audit in `supabase/verify_migrations_readonly.sql`. No coverage claim is made below unless an explicit test or assertion is implemented in those scripts.
+This document maps the access rules enforced by migrations `0001`–`0006` directly to the assertions executed in `supabase/rls_verification_tests.sql` and the read-only structural audit in `supabase/verify_migrations_readonly.sql`. No coverage claim is made below unless an explicit test or assertion is implemented in those scripts.
 
 ## 1. Table, View & RPC Security Matrix
 
@@ -21,7 +21,7 @@ This document maps the access rules enforced by migrations `0001`–`0005` direc
 | `get_my_supplier_order_lines()` | Restricted | Restricted | Restricted | Own lines only (**0 rows** for Sup2 on Sup1 SKU) | Restricted | Allowed |
 | `get_fulfilment_queue()` | Restricted | Restricted | Restricted | Restricted | All 8 captured test orders (no wholesale/margins) | Allowed |
 | `get_reseller_commission_summary(uuid)` | Restricted | Restricted | Own `reseller_id` only (`200.00`); Reseller 2 UUID **Denied** | Restricted | Restricted | Any `reseller_id` (`700.00`) |
-| `commission_ledger` / `platform_ledger` | Restricted | Blocked | Own read-only | Blocked | **0 rows** | Append-only (`UPDATE` & `DELETE` raise exception); duplicate unlock & over-balance reservation rejected |
+| `commission_ledger` / `platform_ledger` / `payout_requests` | Restricted | Blocked | Own read-only | Blocked | **0 rows** | Append-only (admin RLS denies `UPDATE`/`DELETE`; `trg_immutable_commission_ledger` raises exception even when RLS is bypassed); duplicate unlock, over-balance reservation & incomplete `payout_requests.bank_snapshot` (`22023`) rejected |
 | `payments` & `payment_webhook_events` | **Denied** | Admin-only | Admin-only | Admin-only | Admin-only | Full CRUD |
 | `platform_settings` (raw table) | **Denied** | Admin-only | Admin-only | Admin-only | Admin-only | Allowed (INR defaults) |
 | `damage_claims` & `is_order_within_claim_window(uuid)` | **Denied** | Valid window `INSERT` ok; `NULL` expiry + `NULL` `delivered_at` **Denied**; expired + open claim new row **Denied** | Customer-owned orders only | Customer-owned orders only | Customer-owned orders only | Full CRUD |
@@ -32,6 +32,8 @@ This document maps the access rules enforced by migrations `0001`–`0005` direc
 ## 2. Complete Storage Bucket Matrix (`SELECT`, `INSERT`, `UPDATE`, `DELETE`)
 
 Every cell below corresponds directly to explicit assertions inside `supabase/rls_verification_tests.sql` across all six buckets.
+
+> **Hosted Supabase `storage.protect_delete()` Note:** Hosted Supabase installs the `storage.protect_delete()` trigger (`42501: Direct deletion from storage tables is not allowed. Use the Storage API instead.`), which intercepts raw SQL `DELETE FROM storage.objects`. When `storage.protect_delete()` fires, `rls_verification_tests.sql` verifies object existence in caller scope plus an exact `pg_policies` + `relrowsecurity = true` audit (Section `6J`) proving only the scoped `DELETE`/`ALL` policies exist. End-to-end Storage HTTP API object removal (`supabase.storage.from(...).remove(...)`) is verified against the Storage REST gateway in Section 3.
 
 | Bucket (`public` flag) | `anon` | `customer` | `reseller` (active / pending) | `supplier` (active / pending) | `fulfilment_staff` | `admin` |
 |---|---|---|---|---|---|---|
@@ -49,5 +51,5 @@ Every cell below corresponds directly to explicit assertions inside `supabase/rl
 `supabase/rls_verification_tests.sql` runs inside a single transaction (`BEGIN; ... ROLLBACK;`) in SQL and leaves **zero persistent records**. The following items are verified structurally or documented, and still require execution on a real non-production **staging Supabase project** before production launch:
 
 1. **Multi-session `pg_advisory_xact_lock` contention**: Simultaneous two-connection blocking/unblocking on `validate_commission_ledger_entry()` (documented at the bottom of `supabase/rls_verification_tests.sql`).
-2. **Supabase Storage HTTP API enforcement**: Signed URL generation, MIME-type rejection (`allowed_mime_types`), and `file_size_limit` enforcement via the Storage REST gateway.
+2. **Supabase Storage HTTP API enforcement**: Signed URL generation, object removal via `supabase.storage.from(...).remove(...)` (bypassing `storage.protect_delete()` SQL trigger), MIME-type rejection (`allowed_mime_types`), and `file_size_limit` enforcement via the Storage REST gateway.
 3. **End-to-end Auth + Express API flows**: Real Supabase Auth signup/confirmation triggering `handle_new_auth_user()`, `/api/auth/bootstrap-admin` verification, and Razorpay/Cashfree webhook signature verification against staging keys.

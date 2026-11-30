@@ -1,6 +1,6 @@
 -- ============================================================================
 -- LUXURAA — TRANSACTIONAL SECURITY TEST MATRIX (PRE-DEPLOYMENT)
--- Run in Supabase SQL Editor AFTER applying migrations 0001..0005.
+-- Run in Supabase SQL Editor AFTER applying migrations 0001..0006.
 -- Wrapped in BEGIN ... ROLLBACK so ZERO test records persist in production.
 -- Covers:
 --   - anon, customer (owner + cross-customer), active & pending reseller,
@@ -206,7 +206,7 @@ BEGIN
     (v_res1_id, v_ord_id, 'commission_unlocked',   700, 'Unlocked');
 
   INSERT INTO public.payout_requests (id, reference_code, reseller_id, requested_amount, scheduled_monday, status, bank_snapshot)
-  VALUES (v_pr1_id, 'WD-SEC-01', v_res1_id, 500, current_date, 'requested', '{"bank":"HDFC"}'::jsonb);
+  VALUES (v_pr1_id, 'WD-SEC-01', v_res1_id, 500, current_date, 'requested', '{"accountHolderName":"Reseller One","bankName":"HDFC Bank","accountNumber":"501000000001","routingOrIfsc":"HDFC0000001"}'::jsonb);
 
   INSERT INTO public.commission_ledger (reseller_id, payout_request_id, entry_type, amount, description)
   VALUES (v_res1_id, v_pr1_id, 'payout_reserved', 500, 'Reserved');
@@ -556,8 +556,32 @@ BEGIN
   UPDATE storage.objects SET name = 'aaaa1111-1111-1111-1111-111111111111/banner2.png'
   WHERE bucket_id = 'store-assets' AND name = 'aaaa1111-1111-1111-1111-111111111111/banner.png';
   IF NOT FOUND THEN RAISE EXCEPTION 'RES_FAIL: reseller could not UPDATE own store-assets object'; END IF;
-  DELETE FROM storage.objects WHERE bucket_id = 'store-assets' AND name = 'aaaa1111-1111-1111-1111-111111111111/banner2.png';
-  IF NOT FOUND THEN RAISE EXCEPTION 'RES_FAIL: reseller could not DELETE own store-assets object'; END IF;
+  BEGIN
+    DELETE FROM storage.objects WHERE bucket_id = 'store-assets' AND name = 'aaaa1111-1111-1111-1111-111111111111/banner2.png';
+    IF NOT FOUND THEN RAISE EXCEPTION 'RES_FAIL: reseller could not DELETE own store-assets object'; END IF;
+  EXCEPTION
+    WHEN insufficient_privilege THEN
+      IF SQLERRM NOT ILIKE '%Direct deletion from storage tables is not allowed%' THEN
+        RAISE;
+      END IF;
+      -- Hosted Supabase blocks direct SQL DELETE on storage.objects via storage.protect_delete().
+      -- Confirm the target object exists in caller scope and the exact reseller DELETE policy is active.
+      IF (SELECT count(*) FROM storage.objects WHERE bucket_id = 'store-assets' AND name = 'aaaa1111-1111-1111-1111-111111111111/banner2.png') <> 1 THEN
+        RAISE EXCEPTION 'RES_FAIL: own store-assets object missing under storage.protect_delete() guard';
+      END IF;
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_policies
+        WHERE schemaname = 'storage'
+          AND tablename = 'objects'
+          AND policyname = 'storage_store_assets_reseller_delete'
+          AND cmd = 'DELETE'
+          AND qual LIKE '%''store-assets''%'
+          AND qual LIKE '%is_active_reseller%'
+          AND qual LIKE '%current_reseller_id%'
+      ) THEN
+        RAISE EXCEPTION 'RES_FAIL: storage_store_assets_reseller_delete policy missing or misconfigured';
+      END IF;
+  END;
 
   -- Cross-reseller store-assets/<res2_id>/ : INSERT, UPDATE, DELETE blocked
   v_blocked := false;
@@ -722,8 +746,30 @@ BEGIN
   UPDATE storage.objects SET name = 'cccc2222-2222-2222-2222-222222222222/new-draft-v2.jpg'
   WHERE bucket_id = 'product-images-staging' AND name = 'cccc2222-2222-2222-2222-222222222222/new-draft.jpg';
   IF NOT FOUND THEN RAISE EXCEPTION 'SUP_FAIL: Supplier 2 could not UPDATE own staging photo'; END IF;
-  DELETE FROM storage.objects WHERE bucket_id = 'product-images-staging' AND name = 'cccc2222-2222-2222-2222-222222222222/new-draft-v2.jpg';
-  IF NOT FOUND THEN RAISE EXCEPTION 'SUP_FAIL: Supplier 2 could not DELETE own staging photo'; END IF;
+  BEGIN
+    DELETE FROM storage.objects WHERE bucket_id = 'product-images-staging' AND name = 'cccc2222-2222-2222-2222-222222222222/new-draft-v2.jpg';
+    IF NOT FOUND THEN RAISE EXCEPTION 'SUP_FAIL: Supplier 2 could not DELETE own staging photo'; END IF;
+  EXCEPTION
+    WHEN insufficient_privilege THEN
+      IF SQLERRM NOT ILIKE '%Direct deletion from storage tables is not allowed%' THEN
+        RAISE;
+      END IF;
+      IF (SELECT count(*) FROM storage.objects WHERE bucket_id = 'product-images-staging' AND name = 'cccc2222-2222-2222-2222-222222222222/new-draft-v2.jpg') <> 1 THEN
+        RAISE EXCEPTION 'SUP_FAIL: own staging photo missing under storage.protect_delete() guard';
+      END IF;
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_policies
+        WHERE schemaname = 'storage'
+          AND tablename = 'objects'
+          AND policyname = 'storage_product_staging_supplier_delete'
+          AND cmd = 'DELETE'
+          AND qual LIKE '%''product-images-staging''%'
+          AND qual LIKE '%is_active_supplier%'
+          AND qual LIKE '%current_supplier_id%'
+      ) THEN
+        RAISE EXCEPTION 'SUP_FAIL: storage_product_staging_supplier_delete policy missing or misconfigured';
+      END IF;
+  END;
 
   -- Cross-supplier staging isolation (SELECT / INSERT / UPDATE / DELETE on sup1)
   IF (SELECT count(*) FROM storage.objects WHERE bucket_id = 'product-images-staging' AND name LIKE 'cccc1111%') > 0 THEN
@@ -753,7 +799,7 @@ BEGIN
   v_blocked := false;
   BEGIN
     DELETE FROM storage.objects WHERE bucket_id = 'product-images-staging' AND name LIKE 'cccc1111%';
-    IF NOT FOUND THEN v_blocked := true; END;
+    IF NOT FOUND THEN v_blocked := true; END IF;
   EXCEPTION WHEN insufficient_privilege THEN v_blocked := true; END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'SUP_FAIL: Supplier 2 deleted Supplier 1 staging object'; END IF;
 
@@ -772,8 +818,13 @@ BEGIN
 
   UPDATE storage.objects SET name = name || '.x' WHERE bucket_id = 'supplier-documents';
   IF FOUND THEN RAISE EXCEPTION 'SUP_FAIL: Supplier updated KYC document'; END IF;
-  DELETE FROM storage.objects WHERE bucket_id = 'supplier-documents';
-  IF FOUND THEN RAISE EXCEPTION 'SUP_FAIL: Supplier deleted KYC document'; END IF;
+  v_blocked := false;
+  BEGIN
+    DELETE FROM storage.objects WHERE bucket_id = 'supplier-documents';
+    IF NOT FOUND THEN v_blocked := true; END IF;
+  EXCEPTION WHEN insufficient_privilege THEN v_blocked := true;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'SUP_FAIL: Supplier deleted KYC document'; END IF;
 
   -- damage-claims & payment-proofs: SELECT 0 rows, INSERT/UPDATE/DELETE blocked
   IF (SELECT count(*) FROM storage.objects WHERE bucket_id IN ('damage-claims', 'payment-proofs')) > 0 THEN
@@ -845,8 +896,13 @@ BEGIN
   END IF;
   UPDATE storage.objects SET name = name || '.x' WHERE bucket_id = 'supplier-documents';
   IF FOUND THEN RAISE EXCEPTION 'PEND_SUP_FAIL: pending supplier updated KYC doc'; END IF;
-  DELETE FROM storage.objects WHERE bucket_id = 'supplier-documents';
-  IF FOUND THEN RAISE EXCEPTION 'PEND_SUP_FAIL: pending supplier deleted KYC doc'; END IF;
+  v_blocked := false;
+  BEGIN
+    DELETE FROM storage.objects WHERE bucket_id = 'supplier-documents';
+    IF NOT FOUND THEN v_blocked := true; END IF;
+  EXCEPTION WHEN insufficient_privilege THEN v_blocked := true;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'PEND_SUP_FAIL: pending supplier deleted KYC doc'; END IF;
 END;
 $$;
 
@@ -1036,39 +1092,50 @@ BEGIN
   -- 6E. Sequential payout exhaustion + double-reservation protection:
   -- Available is INR 200. Reserving INR 200 succeeds; any subsequent INR 50 reservation fails.
   INSERT INTO public.payout_requests (id, reference_code, reseller_id, requested_amount, scheduled_monday, status, bank_snapshot)
-  VALUES ('ffff2222-2222-2222-2222-222222222222', 'WD-SEC-02', 'aaaa1111-1111-1111-1111-111111111111', 200, current_date, 'requested', '{}'::jsonb);
+  VALUES ('ffff2222-2222-2222-2222-222222222222', 'WD-SEC-02', 'aaaa1111-1111-1111-1111-111111111111', 200, current_date, 'requested', '{"accountHolderName":"Reseller One","bankName":"HDFC Bank","accountNumber":"501000000001","routingOrIfsc":"HDFC0000001"}'::jsonb);
   INSERT INTO public.commission_ledger (reseller_id, payout_request_id, entry_type, amount)
   VALUES ('aaaa1111-1111-1111-1111-111111111111', 'ffff2222-2222-2222-2222-222222222222', 'payout_reserved', 200);
 
   v_blocked := false;
   BEGIN
     INSERT INTO public.payout_requests (id, reference_code, reseller_id, requested_amount, scheduled_monday, status, bank_snapshot)
-    VALUES ('ffff3333-3333-3333-3333-333333333333', 'WD-SEC-03', 'aaaa1111-1111-1111-1111-111111111111', 50, current_date, 'requested', '{}'::jsonb);
+    VALUES ('ffff3333-3333-3333-3333-333333333333', 'WD-SEC-03', 'aaaa1111-1111-1111-1111-111111111111', 50, current_date, 'requested', '{"accountHolderName":"Reseller One","bankName":"HDFC Bank","accountNumber":"501000000001","routingOrIfsc":"HDFC0000001"}'::jsonb);
     INSERT INTO public.commission_ledger (reseller_id, payout_request_id, entry_type, amount)
     VALUES ('aaaa1111-1111-1111-1111-111111111111', 'ffff3333-3333-3333-3333-333333333333', 'payout_reserved', 50);
   EXCEPTION WHEN raise_exception THEN v_blocked := true;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FIN_FAIL: double payout reservation beyond available balance allowed'; END IF;
 
+  -- 6E2. Deferred bank guard (Migration 0006): payout_requests with incomplete bank_snapshot must fail
+  v_blocked := false;
+  BEGIN
+    INSERT INTO public.payout_requests (id, reference_code, reseller_id, requested_amount, scheduled_monday, status, bank_snapshot)
+    VALUES ('ffff4444-4444-4444-4444-444444444444', 'WD-SEC-04', 'aaaa1111-1111-1111-1111-111111111111', 100, current_date, 'requested', '{"bankName":"HDFC Bank"}'::jsonb);
+  EXCEPTION WHEN invalid_parameter_value THEN v_blocked := true;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FIN_FAIL: payout_requests allowed incomplete bank_snapshot'; END IF;
+
   -- 6F. Verify per-reseller advisory lock & row locks are compiled into validate_commission_ledger_entry()
   IF position('pg_advisory_xact_lock' IN pg_get_functiondef('public.validate_commission_ledger_entry()'::regprocedure)) = 0 THEN
     RAISE EXCEPTION 'FIN_FAIL: validate_commission_ledger_entry missing pg_advisory_xact_lock';
   END IF;
 
-  -- 6G. Append-only ledger UPDATE/DELETE must be blocked even for admin
+  -- 6G. Append-only ledger UPDATE/DELETE blocked under RLS even for admin (no UPDATE/DELETE policies)
   v_blocked := false;
   BEGIN
     UPDATE public.commission_ledger SET amount = 9999 WHERE reseller_id = 'aaaa1111-1111-1111-1111-111111111111';
-  EXCEPTION WHEN raise_exception THEN v_blocked := true;
+    IF NOT FOUND THEN v_blocked := true; END IF;
+  EXCEPTION WHEN raise_exception OR insufficient_privilege THEN v_blocked := true;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FIN_FAIL: commission_ledger UPDATE was allowed'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FIN_FAIL: commission_ledger UPDATE was allowed under admin RLS'; END IF;
 
   v_blocked := false;
   BEGIN
     DELETE FROM public.commission_ledger WHERE reseller_id = 'aaaa1111-1111-1111-1111-111111111111';
-  EXCEPTION WHEN raise_exception THEN v_blocked := true;
+    IF NOT FOUND THEN v_blocked := true; END IF;
+  EXCEPTION WHEN raise_exception OR insufficient_privilege THEN v_blocked := true;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FIN_FAIL: commission_ledger DELETE was allowed'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FIN_FAIL: commission_ledger DELETE was allowed under admin RLS'; END IF;
 
   -- 6H. Payment status regression (captured -> pending) must be blocked
   v_blocked := false;
@@ -1094,16 +1161,105 @@ BEGIN
       RAISE EXCEPTION 'ADMIN_FAIL: admin could not UPDATE object in bucket %', v_bucket;
     END IF;
 
-    DELETE FROM storage.objects
-    WHERE bucket_id = v_bucket AND name = v_obj_name || '.v2';
-    IF NOT FOUND THEN
-      RAISE EXCEPTION 'ADMIN_FAIL: admin could not DELETE object in bucket %', v_bucket;
-    END IF;
+    BEGIN
+      DELETE FROM storage.objects
+      WHERE bucket_id = v_bucket AND name = v_obj_name || '.v2';
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'ADMIN_FAIL: admin could not DELETE object in bucket %', v_bucket;
+      END IF;
+    EXCEPTION
+      WHEN insufficient_privilege THEN
+        IF SQLERRM NOT ILIKE '%Direct deletion from storage tables is not allowed%' THEN
+          RAISE;
+        END IF;
+        IF (SELECT count(*) FROM storage.objects WHERE bucket_id = v_bucket AND name = v_obj_name || '.v2') <> 1 THEN
+          RAISE EXCEPTION 'ADMIN_FAIL: object missing in bucket % under storage.protect_delete() guard', v_bucket;
+        END IF;
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_policies
+          WHERE schemaname = 'storage'
+            AND tablename = 'objects'
+            AND cmd IN ('DELETE', 'ALL')
+            AND qual LIKE ('%' || quote_literal(v_bucket) || '%')
+            AND qual LIKE '%is_admin%'
+        ) THEN
+          RAISE EXCEPTION 'ADMIN_FAIL: admin DELETE/ALL policy missing for bucket %', v_bucket;
+        END IF;
+    END;
   END LOOP;
+
+  -- 6J. Strict Storage DELETE/ALL Policy Audit (ensures storage.protect_delete() cannot mask permissive RLS)
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'storage' AND c.relname = 'objects' AND c.relrowsecurity = true
+  ) THEN
+    RAISE EXCEPTION 'STORAGE_FAIL: RLS is not enabled on storage.objects';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'storage'
+      AND tablename = 'objects'
+      AND cmd IN ('DELETE', 'ALL')
+      AND policyname NOT IN (
+        'storage_product_images_admin_all',
+        'storage_product_staging_supplier_delete',
+        'storage_product_staging_admin_all',
+        'storage_store_assets_reseller_delete',
+        'storage_store_assets_admin_all',
+        'storage_supplier_docs_admin_all',
+        'storage_damage_claims_admin_all',
+        'storage_payment_proofs_admin_only'
+      )
+  ) THEN
+    RAISE EXCEPTION 'STORAGE_FAIL: unexpected DELETE or ALL policy found on storage.objects';
+  END IF;
+
+  IF (
+    SELECT count(*) FROM pg_policies
+    WHERE schemaname = 'storage'
+      AND tablename = 'objects'
+      AND cmd IN ('DELETE', 'ALL')
+      AND policyname IN (
+        'storage_product_images_admin_all',
+        'storage_product_staging_supplier_delete',
+        'storage_product_staging_admin_all',
+        'storage_store_assets_reseller_delete',
+        'storage_store_assets_admin_all',
+        'storage_supplier_docs_admin_all',
+        'storage_damage_claims_admin_all',
+        'storage_payment_proofs_admin_only'
+      )
+  ) <> 8 THEN
+    RAISE EXCEPTION 'STORAGE_FAIL: missing one or more expected DELETE/ALL policies on storage.objects';
+  END IF;
 END;
 $$;
 
 RESET ROLE;
+
+-- 6K. Append-only trigger enforcement when RLS is bypassed (server / owner / service_role level)
+DO $$
+DECLARE
+  v_blocked boolean;
+BEGIN
+  v_blocked := false;
+  BEGIN
+    UPDATE public.commission_ledger SET amount = 9999 WHERE reseller_id = 'aaaa1111-1111-1111-1111-111111111111';
+  EXCEPTION WHEN raise_exception THEN v_blocked := true;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FIN_FAIL: trg_immutable_commission_ledger allowed UPDATE when RLS bypassed'; END IF;
+
+  v_blocked := false;
+  BEGIN
+    DELETE FROM public.commission_ledger WHERE reseller_id = 'aaaa1111-1111-1111-1111-111111111111';
+  EXCEPTION WHEN raise_exception THEN v_blocked := true;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FIN_FAIL: trg_immutable_commission_ledger allowed DELETE when RLS bypassed'; END IF;
+END;
+$$;
 
 -- Verify all 6 buckets exist with expected visibility flags
 SELECT id, public
