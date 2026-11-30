@@ -1201,7 +1201,7 @@ export function ResellerPortal({
                         }`}
                       >
                         <div className="flex gap-4">
-                          <div className="w-24 aspect-[4/3] shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC]">
+                          <div className="w-24 aspect-square shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC]">
                             <ResilientImage
                               src={piece.image}
                               alt={piece.imageAlt}

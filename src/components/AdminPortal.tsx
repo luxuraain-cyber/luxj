@@ -46,6 +46,10 @@ import {
   slugifyBoutique,
 } from '../utils/finance';
 import {supabase} from '../lib/supabase';
+import {
+  formatProductImageTo800Square,
+  type SquareImageFitMode,
+} from '../utils/image';
 import {ResilientImage} from './ResilientImage';
 import {PackingSlipModal} from './PackingSlipModal';
 
@@ -59,6 +63,8 @@ interface AdminPortalProps {
   damageClaims: DamageClaim[];
   settings: PlatformSettings;
   onAddWholesaleProduct: (product: JewelryPiece) => void;
+  onUpdateProduct: (product: JewelryPiece) => void;
+  onDeleteProduct: (productId: string) => void;
   onApproveSupplierProduct: (
     productId: string,
     pricing: {
@@ -158,6 +164,8 @@ export function AdminPortal({
   damageClaims,
   settings,
   onAddWholesaleProduct,
+  onUpdateProduct,
+  onDeleteProduct,
   onApproveSupplierProduct,
   onRejectSupplierProduct,
   onApproveSupplier,
@@ -219,6 +227,9 @@ export function AdminPortal({
     [taxonomy.categories]
   );
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  const [confirmDeleteProductId, setConfirmDeleteProductId] = useState<string | null>(null);
+  const [catalogSearch, setCatalogSearch] = useState('');
   const [newName, setNewName] = useState('');
   const [newSku, setNewSku] = useState('');
   const [newCategory, setNewCategory] = useState<string>(categoryNames[0] || 'Necklaces');
@@ -236,6 +247,7 @@ export function AdminPortal({
   const [newImage, setNewImage] = useState(STUDIO_IMAGE_PRESETS[0].url);
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
   const [uploadedFileName, setUploadedFileName] = useState('');
+  const [imageFitMode, setImageFitMode] = useState<SquareImageFitMode>('crop');
   const [isUploadingImage, setIsUploadingImage] = useState(false);
 
   // Variants state
@@ -463,51 +475,142 @@ export function AdminPortal({
     });
   }, [orders, orderFilter, orderSearch]);
 
+  const resetProductForm = () => {
+    const firstCat = categoryNames[0] || 'Necklaces';
+    setEditingProductId(null);
+    setNewName('');
+    setNewSku('');
+    setNewCategory(firstCat);
+    setNewSubcategory(taxonomy.categories[firstCat]?.[0] || '');
+    setIsAddingCategory(false);
+    setCustomCategoryInput('');
+    setIsAddingSubcategory(false);
+    setCustomSubcategoryInput('');
+    setNewSubtitle('');
+    setNewDescription('');
+    setNewEditionNote('');
+    setNewImage(STUDIO_IMAGE_PRESETS[0].url);
+    setUploadedImageUrl(null);
+    setUploadedFileName('');
+    setIsUploadingImage(false);
+    setSelectedFinishes(STANDARD_FINISHES.map((f) => f.name));
+    setNewSizeLabel('Dimension');
+    setSelectedSizes(['One Size']);
+    setCustomSizeInput('');
+    setVariantRows([]);
+    setProductAttributes(
+      taxonomy.attributes.map((attr) => ({
+        name: attr.name,
+        value: attr.options[0] || '',
+      }))
+    );
+    setCustomAttrName('');
+    setCustomAttrValue('');
+    setSelectedTags([]);
+    setCustomTagInput('');
+    setSelectedSupplierId('');
+    setNewWholesalerName('');
+    setNewWholesalerCity('');
+    setNewWholesalerContact('');
+    setNewRawCost('650');
+    setNewAdminCut('250');
+    setNewPackingCharge('60');
+    setNewDeliveryCharge('90');
+    setNewSuggestedRetail('1699');
+    setNewStock('25');
+    setAddError('');
+  };
+
+  const openNewProductModal = () => {
+    resetProductForm();
+    setIsAddModalOpen(true);
+  };
+
+  const openEditProductModal = (product: JewelryPiece) => {
+    setEditingProductId(product.id);
+    setNewName(product.name);
+    setNewSku(product.sku);
+    setNewCategory(product.category || categoryNames[0] || 'Necklaces');
+    setNewSubcategory(product.subcategoryName || '');
+    setIsAddingCategory(false);
+    setCustomCategoryInput('');
+    setIsAddingSubcategory(false);
+    setCustomSubcategoryInput('');
+    setNewSubtitle(product.subtitle || '');
+    setNewDescription(product.description || '');
+    setNewEditionNote(product.editionNote || '');
+
+    const matchingPreset = STUDIO_IMAGE_PRESETS.find((img) => img.url === product.image);
+    if (matchingPreset) {
+      setNewImage(matchingPreset.url);
+      setUploadedImageUrl(null);
+      setUploadedFileName('');
+    } else {
+      setNewImage(STUDIO_IMAGE_PRESETS[0].url);
+      setUploadedImageUrl(product.image);
+      setUploadedFileName('Saved 800×800 image');
+    }
+
+    setSelectedFinishes(
+      product.finishes.length > 0
+        ? product.finishes.map((f) => f.name)
+        : STANDARD_FINISHES.map((f) => f.name)
+    );
+    setNewSizeLabel(product.sizeLabel || 'Dimension');
+    setSelectedSizes(product.sizes.length > 0 ? product.sizes : ['One Size']);
+    setCustomSizeInput('');
+    setVariantRows(product.variants ? [...product.variants] : []);
+
+    if (product.attributes && Object.keys(product.attributes).length > 0) {
+      setProductAttributes(
+        Object.entries(product.attributes).map(([name, value]) => ({name, value}))
+      );
+    } else if (product.specs.length > 0) {
+      setProductAttributes(product.specs.map((s) => ({name: s.label, value: s.value})));
+    } else {
+      setProductAttributes(
+        taxonomy.attributes.map((attr) => ({
+          name: attr.name,
+          value: attr.options[0] || '',
+        }))
+      );
+    }
+
+    setSelectedTags(product.tags ? [...product.tags] : []);
+    setCustomTagInput('');
+    setSelectedSupplierId(product.supplier.supplierId || '');
+    setNewWholesalerName(product.supplier.wholesalerName || '');
+    setNewWholesalerCity(product.supplier.wholesalerCity || '');
+    setNewWholesalerContact(product.supplier.wholesalerContact || '');
+    setNewRawCost(String(product.supplier.rawWholesaleCost));
+    setNewAdminCut(String(product.supplier.adminCommission));
+    setNewPackingCharge(String(product.supplier.packingCharge));
+    setNewDeliveryCharge(String(product.supplier.deliveryCharge));
+    setNewSuggestedRetail(String(product.price));
+    setNewStock(String(product.stockCount));
+    setAddError('');
+    setIsAddModalOpen(true);
+  };
+
   const handleAdminImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-
-    const allowedTypes: Record<string, string> = {
-      'image/jpeg': 'jpg',
-      'image/png': 'png',
-      'image/webp': 'webp',
-    };
-    const ext = allowedTypes[file.type];
-    if (!ext) {
-      setAddError('Please upload a JPG, PNG, or WebP jewellery photograph.');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setAddError('Please upload a jewellery image under 5 MB.');
-      return;
-    }
 
     setAddError('');
     setUploadedFileName(file.name);
     setIsUploadingImage(true);
 
     try {
-      const localDataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (typeof reader.result === 'string') {
-            resolve(reader.result);
-          } else {
-            reject(new Error('Could not read image file.'));
-          }
-        };
-        reader.onerror = () => reject(new Error('Could not read image file.'));
-        reader.readAsDataURL(file);
-      });
-
-      setUploadedImageUrl(localDataUrl);
+      const square = await formatProductImageTo800Square(file, imageFitMode);
+      setUploadedImageUrl(square.dataUrl);
+      setUploadedFileName(`${file.name.replace(/\.[^.]+$/, '')} (800×800)`);
 
       if (supabase) {
-        const safePath = `admin-catalog/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+        const safePath = `admin-catalog/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${square.ext}`;
         const {error: uploadError} = await supabase.storage
           .from('product-images')
-          .upload(safePath, file, {contentType: file.type, upsert: false});
+          .upload(safePath, square.blob, {contentType: square.mimeType, upsert: false});
         if (!uploadError) {
           const {data: publicData} = supabase.storage
             .from('product-images')
@@ -517,8 +620,12 @@ export function AdminPortal({
           }
         }
       }
-    } catch {
-      setAddError('Could not read the selected image file. Please try another photo.');
+    } catch (err) {
+      setAddError(
+        err instanceof Error
+          ? err.message
+          : 'Could not process the selected image file. Please try another photo.'
+      );
       setUploadedFileName('');
     } finally {
       setIsUploadingImage(false);
@@ -773,8 +880,12 @@ export function AdminPortal({
     const resolvedWholesalerName =
       newWholesalerName.trim() || matchedSupplier?.businessName || `${BRAND_NAME} Direct Sourcing`;
 
+    const existingEditing = editingProductId
+      ? products.find((p) => p.id === editingProductId)
+      : undefined;
+
     const created: JewelryPiece = {
-      id: `wh-${Date.now()}`,
+      id: existingEditing?.id ?? `wh-${Date.now()}`,
       sku: newSku.trim().toUpperCase(),
       name: newName.trim(),
       category: newCategory.trim() || 'Necklaces',
@@ -787,7 +898,10 @@ export function AdminPortal({
       price: Math.max(suggestedRetail || basePrice + 40, basePrice),
       resellerBasePrice: basePrice,
       stockCount: totalVariantStock,
-      active: true,
+      active: existingEditing ? existingEditing.active : true,
+      approvalStatus: existingEditing?.approvalStatus,
+      submittedAt: existingEditing?.submittedAt,
+      isHeroSpotlight: existingEditing?.isHeroSpotlight,
       image: resolvedImage,
       imageAlt: `${newName.trim()} studio photograph`,
       availability: totalVariantStock > 0 ? 'In Stock · Delivery Included' : 'Restocking Soon',
@@ -801,7 +915,7 @@ export function AdminPortal({
       specs: specsList,
       supplier: {
         supplierId: matchedSupplier?.id,
-        businessType: matchedSupplier?.businessType,
+        businessType: matchedSupplier?.businessType ?? existingEditing?.supplier.businessType,
         wholesalerName: resolvedWholesalerName,
         wholesalerCity: newWholesalerCity.trim() || matchedSupplier?.city || 'Mumbai',
         wholesalerContact:
@@ -810,27 +924,17 @@ export function AdminPortal({
         adminCommission: adminCut,
         packingCharge: packing,
         deliveryCharge: delivery,
-        leadTimeDays: 4,
+        leadTimeDays: existingEditing?.supplier.leadTimeDays ?? 4,
       },
     };
 
-    onAddWholesaleProduct(created);
-    setNewName('');
-    setNewSku('');
-    setNewSubtitle('');
-    setNewDescription('');
-    setNewEditionNote('');
-    setUploadedImageUrl(null);
-    setUploadedFileName('');
-    setIsUploadingImage(false);
-    setVariantRows([]);
-    setSelectedTags([]);
-    setCustomTagInput('');
-    setSelectedSupplierId('');
-    setNewWholesalerName('');
-    setNewWholesalerCity('');
-    setNewWholesalerContact('');
-    setAddError('');
+    if (existingEditing) {
+      onUpdateProduct(created);
+    } else {
+      onAddWholesaleProduct(created);
+      setActiveTab('catalog');
+    }
+    resetProductForm();
     setIsAddModalOpen(false);
   };
 
@@ -1021,7 +1125,7 @@ export function AdminPortal({
             </button>
             <button
               type="button"
-              onClick={() => setIsAddModalOpen(true)}
+              onClick={openNewProductModal}
               className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] transition-colors whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
@@ -1085,6 +1189,7 @@ export function AdminPortal({
                     ? `Accept, Pack & Ship (${metrics.newCount} New)`
                     : `Accept, Pack & Ship (${orders.length})`,
               },
+              {id: 'catalog', label: `Products & Inventory (${approvedCatalogProducts.length})`},
               {
                 id: 'suppliers',
                 label:
@@ -1106,7 +1211,6 @@ export function AdminPortal({
                     ? `Damage Claims (${metrics.openClaimsCount} Open)`
                     : `Damage Claims (${damageClaims.length})`,
               },
-              {id: 'catalog', label: `Jewellery & Cost Breakdown (${approvedCatalogProducts.length})`},
               {
                 id: 'payouts',
                 label: `Central Account & Payouts (${metrics.pendingWithdrawalCount})`,
@@ -1562,7 +1666,7 @@ export function AdminPortal({
                       >
                         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#EFE0D8]">
                           <div className="flex items-center gap-4">
-                            <div className="w-20 aspect-[4/3] shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC]">
+                            <div className="w-20 aspect-square shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC]">
                               <ResilientImage
                                 src={piece.image}
                                 alt={piece.imageAlt}
@@ -1968,35 +2072,46 @@ export function AdminPortal({
           </div>
         )}
 
-        {/* TAB 3: JEWELLERY & ADMIN COST / CUT / PACKING / DELIVERY BREAKDOWN */}
+        {/* TAB 2: PRODUCTS, PRICING, EDIT & DELETE */}
         {activeTab === 'catalog' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <p className="text-xs text-[#78523B]">
-                Set your private Wholesaler Cost, Your Cut/Commission, Packing Charge, and Delivery
-                Charge. They automatically sum into the All-In Base Price shown to resellers.
+                Edit or delete any listed piece, adjust your Wholesaler Cost / Cut / Packing /
+                Delivery breakdown, or toggle visibility.
               </p>
-              <button
-                type="button"
-                onClick={() => setIsAddModalOpen(true)}
-                className="text-xs font-medium text-[#8C5A2B] hover:text-[#522B14] underline cursor-pointer"
-              >
-                + List Another Jewellery Piece
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <input
+                  type="search"
+                  value={catalogSearch}
+                  onChange={(e) => setCatalogSearch(e.target.value)}
+                  placeholder="Search name, SKU, category, tag..."
+                  aria-label="Search listed products"
+                  className="w-60 min-h-[38px] px-3 py-1.5 text-xs bg-[#FFFBF9] border border-[#DFC1B4] text-[#522B14]"
+                />
+                <button
+                  type="button"
+                  onClick={openNewProductModal}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-1.5 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>List New Jewellery</span>
+                </button>
+              </div>
             </div>
 
             <div className="bg-[#FFFBF9] border border-[#E4C8BC] overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="border-b border-[#E4C8BC] bg-[#FDF5F2] text-xs text-[#78523B]">
-                    <th className="py-3 px-4 font-medium">Piece & Wholesaler</th>
+                    <th className="py-3 px-4 font-medium">Product (1:1 · 800×800)</th>
                     <th className="py-3 px-3 font-medium text-right">Wholesaler Cost</th>
                     <th className="py-3 px-3 font-medium text-right">Your Cut</th>
                     <th className="py-3 px-3 font-medium text-right">Packing</th>
                     <th className="py-3 px-3 font-medium text-right">Delivery</th>
-                    <th className="py-3 px-3 font-medium text-right">All-In Base Price</th>
+                    <th className="py-3 px-3 font-medium text-right">Base / Flagship</th>
                     <th className="py-3 px-3 font-medium text-center">Stock</th>
-                    <th className="py-3 px-4 font-medium text-right">Action</th>
+                    <th className="py-3 px-4 font-medium text-right">Edit / Delete</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE0D8]">
@@ -2013,7 +2128,7 @@ export function AdminPortal({
                         </p>
                         <button
                           type="button"
-                          onClick={() => setIsAddModalOpen(true)}
+                          onClick={openNewProductModal}
                           className="inline-flex items-center gap-2 min-h-[40px] px-5 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
@@ -2022,7 +2137,19 @@ export function AdminPortal({
                       </td>
                     </tr>
                   ) : (
-                    approvedCatalogProducts.map((p) => {
+                    approvedCatalogProducts
+                      .filter((p) => {
+                        const q = catalogSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          p.name.toLowerCase().includes(q) ||
+                          p.sku.toLowerCase().includes(q) ||
+                          p.category.toLowerCase().includes(q) ||
+                          (p.subcategoryName ?? '').toLowerCase().includes(q) ||
+                          (p.tags ?? []).some((t) => t.toLowerCase().includes(q))
+                        );
+                      })
+                      .map((p) => {
                     const draft = pricingDrafts[p.id] ?? {
                       rawWholesaleCost: String(p.supplier.rawWholesaleCost),
                       adminCommission: String(p.supplier.adminCommission),
@@ -2054,7 +2181,7 @@ export function AdminPortal({
                       <tr key={p.id} className="hover:bg-[#FDF5F2]/50">
                         <td className="py-3.5 px-4 align-middle">
                           <div className="flex items-center gap-3">
-                            <div className="w-12 aspect-[4/3] shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC]">
+                            <div className="w-14 aspect-square shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC]">
                               <ResilientImage
                                 src={p.image}
                                 alt={p.imageAlt}
@@ -2125,8 +2252,11 @@ export function AdminPortal({
                             className="w-14 min-h-[32px] px-2 text-xs text-right bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
                           />
                         </td>
-                        <td className="py-3.5 px-3 text-right font-medium text-[#522B14] tabular-nums">
-                          {formatCurrency(liveTotal)}
+                        <td className="py-3.5 px-3 text-right tabular-nums">
+                          <p className="font-medium text-[#522B14]">{formatCurrency(liveTotal)}</p>
+                          <p className="text-[11px] text-[#78523B]">
+                            Retail: {formatCurrency(p.price)}
+                          </p>
                         </td>
                         <td className="py-3.5 px-3 text-center">
                           <div className="inline-flex items-center border border-[#DFC1B4] bg-[#FFFDFC]">
@@ -2176,11 +2306,50 @@ export function AdminPortal({
                             )}
                             <button
                               type="button"
+                              onClick={() => openEditProductModal(p)}
+                              className="inline-flex items-center gap-1 min-h-[30px] px-2.5 py-1 text-xs font-medium border border-[#DFC1B4] bg-[#FDF5F2] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3 text-[#8C5A2B]" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => onToggleProductActive(p.id)}
-                              className="text-xs underline text-[#78523B] hover:text-[#522B14] cursor-pointer"
+                              className="text-xs underline text-[#78523B] hover:text-[#522B14] cursor-pointer px-1"
                             >
                               {p.active ? 'Hide' : 'Publish'}
                             </button>
+                            {confirmDeleteProductId === p.id ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDeleteProduct(p.id);
+                                    setConfirmDeleteProductId(null);
+                                  }}
+                                  className="min-h-[30px] px-2.5 py-1 text-[11px] font-medium bg-[#7A231E] text-white hover:bg-[#5E1A16] cursor-pointer"
+                                >
+                                  Confirm Delete
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteProductId(null)}
+                                  className="text-[11px] text-[#78523B] hover:text-[#522B14] cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteProductId(p.id)}
+                                aria-label={`Delete ${p.name}`}
+                                className="inline-flex items-center gap-1 min-h-[30px] px-2 py-1 text-xs font-medium border border-[#E5A9A4] bg-[#FDECEA] text-[#7A231E] hover:bg-[#FAD6D2] cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Delete</span>
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -2877,7 +3046,7 @@ export function AdminPortal({
             <div className="sticky top-0 z-10 px-6 py-4 bg-[#FDF5F2] border-b border-[#E4C8BC] flex items-center justify-between">
               <div>
                 <h2 id="add-jewel-title" className="font-display text-2xl font-medium text-[#522B14]">
-                  List New Jewellery Piece
+                  {editingProductId ? 'Edit Jewellery Piece' : 'List New Jewellery Piece'}
                 </h2>
                 <p className="text-xs text-[#78523B]">
                   Configure Category, Sub-Category, Variants, Attributes, Tags &amp; Admin Pricing.
@@ -3091,9 +3260,9 @@ export function AdminPortal({
                   </div>
                 </div>
 
-                {/* Upload Jewellery Photograph + Live Preview */}
+                {/* Upload Jewellery Photograph + Live 1:1 800x800 Preview */}
                 <div className="flex flex-col sm:flex-row sm:items-center gap-4 p-3.5 bg-[#FDF5F2] border border-[#E4C8BC]">
-                  <div className="w-20 h-20 shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#DFC1B4]">
+                  <div className="w-24 aspect-square shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#DFC1B4]">
                     <ResilientImage
                       key={uploadedImageUrl || newImage}
                       src={uploadedImageUrl || newImage}
@@ -3105,18 +3274,42 @@ export function AdminPortal({
                   <div className="flex-1 min-w-0 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-xs font-medium text-[#522B14]">
-                        Upload Jewellery Photo
+                        Upload Jewellery Photo (1:1 · 800 × 800 px)
                       </p>
-                      <span className="text-[11px] text-[#78523B]">
-                        {uploadedImageUrl ? 'Custom photo selected' : 'Using studio preset'}
+                      <span className="text-[11px] text-[#8C5A2B] font-medium">
+                        {uploadedImageUrl ? '800×800 Square Ready' : 'Using 1:1 studio preset'}
                       </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setImageFitMode('crop')}
+                        className={`min-h-[28px] px-2.5 text-[11px] border cursor-pointer ${
+                          imageFitMode === 'crop'
+                            ? 'border-[#8C5A2B] bg-[#F8E6DF] text-[#522B14] font-medium'
+                            : 'border-[#DFC1B4] bg-[#FFFDFC] text-[#78523B]'
+                        }`}
+                      >
+                        800×800 Center Crop (1:1)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setImageFitMode('fit')}
+                        className={`min-h-[28px] px-2.5 text-[11px] border cursor-pointer ${
+                          imageFitMode === 'fit'
+                            ? 'border-[#8C5A2B] bg-[#F8E6DF] text-[#522B14] font-medium'
+                            : 'border-[#DFC1B4] bg-[#FFFDFC] text-[#78523B]'
+                        }`}
+                      >
+                        800×800 Fit Full Photo
+                      </button>
                     </div>
                     <div className="flex flex-wrap items-center gap-2.5">
                       <label className="inline-flex items-center justify-center gap-2 min-h-[38px] px-4 py-1.5 text-xs font-medium border border-[#DFC1B4] bg-[#FFFDFC] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer">
                         <Upload className="w-3.5 h-3.5 text-[#8C5A2B]" />
                         <span className="truncate max-w-[210px]">
                           {isUploadingImage
-                            ? 'Uploading photo...'
+                            ? 'Formatting 800×800...'
                             : uploadedFileName || 'Choose Image (JPG, PNG, WebP)'}
                         </span>
                         <input
@@ -3140,7 +3333,8 @@ export function AdminPortal({
                       )}
                     </div>
                     <p className="text-[11px] text-[#78523B]">
-                      Upload your own product photograph (up to 5 MB) or pick a studio preset above.
+                      Automatically formatted to exact 1:1 (800 × 800 px) for crisp square storefront
+                      cards.
                     </p>
                   </div>
                 </div>
@@ -3739,7 +3933,11 @@ export function AdminPortal({
                   disabled={isUploadingImage}
                   className="min-h-[42px] px-6 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  {isUploadingImage ? 'Uploading Photo...' : 'Publish Jewellery Piece'}
+                  {isUploadingImage
+                    ? 'Formatting 800×800 Photo...'
+                    : editingProductId
+                      ? 'Save Product Changes'
+                      : 'Publish Jewellery Piece'}
                 </button>
               </div>
             </form>

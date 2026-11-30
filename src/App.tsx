@@ -911,6 +911,27 @@ export default function App() {
     showToast(`Listed ${product.name} (All-in Base: ${formatCurrency(product.resellerBasePrice)})`);
   };
 
+  const handleUpdateProduct = (updated: JewelryPiece) => {
+    setProducts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    setActivePiece((prev) => (prev?.id === updated.id ? updated : prev));
+    showToast(`Updated ${updated.name}`);
+  };
+
+  const handleDeleteProduct = (productId: string) => {
+    const target = products.find((p) => p.id === productId);
+    setProducts((prev) => prev.filter((p) => p.id !== productId));
+    setResellers((prev) =>
+      prev.map((r) => ({
+        ...r,
+        listings: r.listings.filter((l) => l.productId !== productId),
+      }))
+    );
+    setCartItems((prev) => prev.filter((item) => item.piece.id !== productId));
+    setSavedIds((prev) => prev.filter((id) => id !== productId));
+    setActivePiece((prev) => (prev?.id === productId ? null : prev));
+    showToast(target ? `Deleted ${target.name}` : 'Product deleted from catalogue');
+  };
+
   const handleUpdateProductPricing = (
     productId: string,
     pricing: {
@@ -1415,6 +1436,8 @@ export default function App() {
             damageClaims={damageClaims}
             settings={settings}
             onAddWholesaleProduct={handleAddWholesaleProduct}
+            onUpdateProduct={handleUpdateProduct}
+            onDeleteProduct={handleDeleteProduct}
             onApproveSupplierProduct={handleApproveSupplierProduct}
             onRejectSupplierProduct={handleRejectSupplierProduct}
             onApproveSupplier={handleApproveSupplier}
@@ -1512,8 +1535,9 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="lg:col-span-6 relative min-h-[340px] lg:min-h-[500px] border border-[#DFBCAE] bg-[#FFFBF9] p-3">
-                  <div className="relative w-full h-full overflow-hidden">
+                <div className="lg:col-span-6 flex justify-center lg:justify-end">
+                  <div className="relative aspect-square w-full max-w-[520px] border border-[#DFBCAE] bg-[#FFFBF9] p-3">
+                    <div className="relative w-full h-full overflow-hidden">
                     <ResilientImage
                       src={heroSpotlightPiece?.image ?? HERO_IMAGE}
                       alt={
@@ -1537,6 +1561,7 @@ export default function App() {
                           {heroSpotlightPiece?.subtitle ??
                             '18K gold vermeil & hand-set AAA cubic zirconia · Prepaid Pan-India delivery'}
                         </p>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1746,7 +1771,7 @@ export default function App() {
                       key={piece.id}
                       className="group flex flex-col bg-[#FFFBF9] border border-[#E8CEC2] hover:border-[#B6824B] transition-colors duration-300 shadow-[0_8px_24px_-16px_rgba(90,49,24,0.22)]"
                     >
-                      <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#F6E2DA] border-b border-[#EFE0D8]">
+                      <div className="relative aspect-square w-full overflow-hidden bg-[#F6E2DA] border-b border-[#EFE0D8]">
                         <button
                           type="button"
                           onClick={() => setActivePiece(piece)}

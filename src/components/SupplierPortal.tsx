@@ -21,6 +21,7 @@ import type {
 } from '../types';
 import {BRAND_NAME, STANDARD_FINISHES, STUDIO_IMAGE_PRESETS} from '../data/catalog';
 import {formatCurrency} from '../utils/finance';
+import {formatProductImageTo800Square} from '../utils/image';
 import {ResilientImage} from './ResilientImage';
 
 interface SupplierPortalProps {
@@ -236,22 +237,23 @@ export function SupplierPortal({
     setActiveTab('catalog');
   };
 
-  const handlePhotoUpload = (e: ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      setProdError('Please upload a product photo under 3 MB.');
-      return;
-    }
     setProdError('');
     setUploadedFileName(file.name);
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setUploadedPhotoDataUrl(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const square = await formatProductImageTo800Square(file, 'crop');
+      setUploadedPhotoDataUrl(square.dataUrl);
+    } catch (err) {
+      setProdError(
+        err instanceof Error
+          ? err.message
+          : 'Could not process product photo. Upload JPG, PNG, or WebP.'
+      );
+      setUploadedFileName('');
+    }
   };
 
   const handleSubmitProduct = (e: FormEvent) => {
@@ -979,7 +981,7 @@ export function SupplierPortal({
                             <tr key={p.id} className="hover:bg-[#FDF5F2]/50">
                               <td className="py-3.5 px-6">
                                 <div className="flex items-center gap-3">
-                                  <div className="w-12 aspect-[4/3] shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC]">
+                                  <div className="w-12 aspect-square shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC]">
                                     <ResilientImage
                                       src={p.image}
                                       alt={p.imageAlt}

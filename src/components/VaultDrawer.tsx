@@ -78,7 +78,7 @@ export function VaultDrawer({
                     onClose();
                     onInspectPiece(piece);
                   }}
-                  className="w-24 aspect-[4/3] shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC] cursor-pointer"
+                  className="w-20 aspect-square shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC] cursor-pointer"
                 >
                   <ResilientImage
                     src={piece.image}

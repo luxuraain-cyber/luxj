@@ -193,7 +193,7 @@ export function CartDrawer({
                 <div className="flex-1 overflow-y-auto px-6 divide-y divide-[#EFE0D8]">
                   {items.map((item) => (
                     <div key={item.key} className="py-5 flex gap-4">
-                      <div className="w-24 aspect-[4/3] shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC]">
+                      <div className="w-20 aspect-square shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC]">
                         <ResilientImage
                           src={item.piece.image}
                           alt={item.piece.imageAlt}

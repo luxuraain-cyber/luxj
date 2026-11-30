@@ -127,7 +127,7 @@ export function ProductDetailModal({
         <div className="grid grid-cols-1 lg:grid-cols-12 items-start">
           {/* Left Column: Macro Gallery & Zoom */}
           <div className="lg:col-span-7 p-6 lg:p-10 lg:border-r border-[#E4C8BC]">
-            <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC]">
+            <div className="relative aspect-square w-full overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC]">
               <ResilientImage
                 src={piece.image}
                 alt={piece.imageAlt}
