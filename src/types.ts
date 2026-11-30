@@ -72,12 +72,22 @@ export interface SupplierInfo {
   wholesalerCity: string;
   wholesalerContact: string;
   rawWholesaleCost: number;
-  /** Admin's profit cut / commission added when listing */
+  /** Admin's profit cut / Luxuraa Profit added when listing */
   adminCommission: number;
-  /** Packing box & protective wrap charge added by Admin */
+  /** Packing box & protective wrap charge (0 when baked into automatic markup) */
   packingCharge: number;
-  /** Insured shipping / delivery charge added by Admin */
+  /** Delivery cost included in Landed Cost (default ₹60, overridable per product) */
   deliveryCharge: number;
+  /** Luxuraa Markup % (default 26.1%, overridable per product) */
+  markupPercent?: number;
+  /** Supplier Cost + Delivery Cost rounded to 2 decimal places */
+  landedCost?: number;
+  /** Landed Cost * Markup % / 100 rounded to 2 decimal places */
+  luxuraaProfit?: number;
+  /** True when Admin explicitly overrode the global delivery default on this product */
+  usesCustomDelivery?: boolean;
+  /** True when Admin explicitly overrode the global markup % default on this product */
+  usesCustomMarkup?: boolean;
   leadTimeDays: number;
 }
 
@@ -214,6 +224,8 @@ export interface PlatformSettings {
   freeShippingThreshold: number;
   weeklyPayoutDay: string;
   damagedReturnWindowHours: number;
+  defaultDeliveryCost: number;
+  defaultMarkupPercent: number;
 }
 
 export interface CartItem {
@@ -240,6 +252,10 @@ export interface OrderItemSnapshot {
   unitAdminCommission: number;
   unitPackingCharge: number;
   unitDeliveryCharge: number;
+  unitDeliveryCost?: number;
+  unitLandedCost?: number;
+  unitMarkupPercent?: number;
+  unitLuxuraaProfit?: number;
   supplierId?: string;
   supplierName?: string;
   engravingNote?: string;

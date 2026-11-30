@@ -2,6 +2,7 @@ import {useEffect, useMemo, useState, type FormEvent} from 'react';
 import {
   ArrowUpRight,
   Building2,
+  Calculator,
   Check,
   Copy,
   Globe,
@@ -13,6 +14,7 @@ import {
   Send,
   Share2,
   Store,
+  TrendingUp,
   UserPlus,
   Wallet,
 } from 'lucide-react';
@@ -29,10 +31,13 @@ import type {
 } from '../types';
 import {BRAND_NAME} from '../data/catalog';
 import {
+  buildResellerCalculatorScenarios,
+  calculateResellerStoreMetrics,
   calculateUnitSellerMargin,
   computeSellerBalances,
   formatCurrency,
   hasCompleteBankDetails,
+  roundCurrency,
   slugifyBoutique,
 } from '../utils/finance';
 import {ResilientImage} from './ResilientImage';
@@ -88,8 +93,6 @@ const STATUS_META: Record<FulfillmentStatus, {label: string; colorClass: string}
   delivered: {label: 'Delivered · Commission Unlocked', colorClass: 'text-[#15803D]'},
 };
 
-const QUICK_COMMISSIONS = [200, 350, 500, 750];
-
 export function ResellerPortal({
   products,
   resellers,
@@ -114,8 +117,11 @@ export function ResellerPortal({
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [copiedType, setCopiedType] = useState<'link' | 'whatsapp' | 'cname' | null>(null);
   const [copiedProductId, setCopiedProductId] = useState<string | null>(null);
-  const [commissionDrafts, setCommissionDrafts] = useState<Record<string, string>>({});
+  const [sellingPriceDrafts, setSellingPriceDrafts] = useState<Record<string, string>>({});
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
+  const [calcProductId, setCalcProductId] = useState<string>('');
+  const [calcTestSellingPrice, setCalcTestSellingPrice] = useState<string>('899');
+  const [calcFeedback, setCalcFeedback] = useState<string>('');
 
   // Inline store rename, profile & custom domain state
   const [editingStoreName, setEditingStoreName] = useState(false);
@@ -159,7 +165,7 @@ export function ResellerPortal({
   const [manualFinish, setManualFinish] = useState<FinishName>('18K Champagne Gold');
   const [manualSize, setManualSize] = useState<string>('');
   const [manualQty, setManualQty] = useState<number>(1);
-  const [manualCommission, setManualCommission] = useState<string>('350');
+  const [manualSellingPriceDraft, setManualSellingPriceDraft] = useState<string>('');
   const [custName, setCustName] = useState('');
   const [custEmail, setCustEmail] = useState('');
   const [custPhone, setCustPhone] = useState('');
@@ -230,9 +236,32 @@ export function ResellerPortal({
     [activeCatalog, manualProductId]
   );
 
+  const selectedCalcPiece = useMemo(
+    () => activeCatalog.find((p) => p.id === calcProductId) ?? activeCatalog[0] ?? null,
+    [activeCatalog, calcProductId]
+  );
+
+  const calcOfficialPurchasePrice = selectedCalcPiece?.resellerBasePrice ?? 580.06;
+  const calcParsedSellingPrice = Number(calcTestSellingPrice) || 0;
+  const calcLiveMetrics = calculateResellerStoreMetrics(
+    calcParsedSellingPrice,
+    calcOfficialPurchasePrice
+  );
+  const calcComparisonRows = useMemo(
+    () => buildResellerCalculatorScenarios(calcOfficialPurchasePrice),
+    [calcOfficialPurchasePrice]
+  );
+
   const manualBasePrice = selectedManualPiece?.resellerBasePrice ?? 0;
-  const parsedManualCommission = Math.max(0, Number(manualCommission) || 0);
-  const manualSellingPrice = manualBasePrice + parsedManualCommission;
+  const manualDefaultSelling =
+    (selectedManualPiece && listingMap.get(selectedManualPiece.id)) ??
+    selectedManualPiece?.price ??
+    manualBasePrice;
+  const manualSellingPrice = roundCurrency(
+    manualSellingPriceDraft.trim() !== ''
+      ? Math.max(0, Number(manualSellingPriceDraft) || 0)
+      : manualDefaultSelling
+  );
   const manualUnitCalc = selectedManualPiece
     ? calculateUnitSellerMargin(manualSellingPrice, manualBasePrice)
     : null;
@@ -1138,17 +1167,256 @@ export function ResellerPortal({
               ))}
             </div>
 
-            {/* TAB 1: EASY PRODUCT PICKER & COMMISSION BUILDER */}
+            {/* TAB 1: RESELLER STORE PRICING & INTERACTIVE PROFIT CALCULATOR */}
             {activeTab === 'store' && (
               <div className="space-y-6">
+                {/* Interactive Reseller Profit Calculator */}
+                <section
+                  aria-label="Reseller Profit Calculator"
+                  className="bg-[#FFFBF9] border border-[#B6824B] p-5 lg:p-6 space-y-5"
+                >
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#EFE0D8]">
+                    <div>
+                      <div className="flex items-center gap-2 text-[#8C5A2B]">
+                        <Calculator className="w-4 h-4" aria-hidden="true" />
+                        <span className="text-xs font-medium uppercase tracking-wider">
+                          Reseller Profit Calculator
+                        </span>
+                      </div>
+                      <h2 className="mt-1 font-display text-2xl font-medium text-[#522B14]">
+                        Experiment With Your Store Selling Price Before Publishing
+                      </h2>
+                      <p className="text-xs text-[#78523B] mt-1">
+                        Official Luxuraa Purchase Price is locked by Admin. Enter any selling price
+                        you choose — Suggested Retail is optional guidance only.
+                      </p>
+                    </div>
+
+                    {activeCatalog.length > 0 && (
+                      <div className="min-w-[240px]">
+                        <label
+                          htmlFor="calc-product-select"
+                          className="block text-[11px] text-[#78523B] mb-1"
+                        >
+                          Calculate for Product
+                        </label>
+                        <select
+                          id="calc-product-select"
+                          value={selectedCalcPiece?.id ?? ''}
+                          onChange={(e) => {
+                            const next = activeCatalog.find((p) => p.id === e.target.value);
+                            setCalcProductId(e.target.value);
+                            setCalcFeedback('');
+                            if (next) {
+                              const existingOrSuggested =
+                                listingMap.get(next.id) ??
+                                (next.price > next.resellerBasePrice
+                                  ? next.price
+                                  : Math.ceil((next.resellerBasePrice + 250) / 100) * 100 - 1);
+                              setCalcTestSellingPrice(String(existingOrSuggested));
+                            }
+                          }}
+                          className="w-full min-h-[38px] px-3 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                        >
+                          {activeCatalog.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} ({formatCurrency(p.resellerBasePrice)})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                    <div className="lg:col-span-6 space-y-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-3.5">
+                          <span className="text-[11px] text-[#78523B] block">
+                            Official Luxuraa Purchase Price (Read-Only)
+                          </span>
+                          <span className="mt-1 block font-display text-2xl font-medium text-[#522B14] tabular-nums">
+                            {formatCurrency(calcOfficialPurchasePrice)}
+                          </span>
+                        </div>
+
+                        <div className="bg-[#FFFDFC] border border-[#B6824B] p-3.5">
+                          <label
+                            htmlFor="calc-selling-price"
+                            className="text-[11px] text-[#78523B] block mb-1"
+                          >
+                            Test Your Selling Price (₹)
+                          </label>
+                          <input
+                            id="calc-selling-price"
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={calcTestSellingPrice}
+                            onChange={(e) => {
+                              setCalcTestSellingPrice(e.target.value);
+                              setCalcFeedback('');
+                            }}
+                            className="w-full min-h-[38px] px-2.5 text-lg font-medium bg-[#FFFBF9] border border-[#DFC1B4] text-[#522B14] tabular-nums focus:outline-none focus:border-[#8C5A2B]"
+                          />
+                        </div>
+                      </div>
+
+                      {selectedCalcPiece && selectedCalcPiece.price > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-[#FDF5F2] border border-[#EFE0D8] px-3.5 py-2">
+                          <span className="text-[#78523B]">
+                            Suggested Retail Price (Optional):{' '}
+                            <strong className="text-[#522B14] tabular-nums">
+                              {formatCurrency(selectedCalcPiece.price)}
+                            </strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCalcTestSellingPrice(String(selectedCalcPiece.price));
+                              setCalcFeedback('');
+                            }}
+                            className="text-xs font-medium text-[#8C5A2B] underline underline-offset-2 hover:text-[#522B14] cursor-pointer"
+                          >
+                            Apply Suggested Price
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-4 bg-[#FDF5F2] border border-[#E4C8BC] p-4 tabular-nums">
+                        <div>
+                          <span className="text-[11px] text-[#78523B] block">
+                            Reseller Earnings
+                          </span>
+                          <span
+                            className={`mt-0.5 block font-display text-2xl font-medium ${
+                              calcLiveMetrics.resellerEarnings < 0
+                                ? 'text-[#7A231E]'
+                                : 'text-[#15803D]'
+                            }`}
+                          >
+                            {calcLiveMetrics.resellerEarnings >= 0 ? '+' : ''}
+                            {formatCurrency(calcLiveMetrics.resellerEarnings)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[11px] text-[#78523B] block">
+                            Reseller Profit Margin
+                          </span>
+                          <span className="mt-0.5 flex items-center gap-1.5 font-display text-2xl font-medium text-[#522B14]">
+                            <TrendingUp className="w-4 h-4 text-[#8C5A2B]" aria-hidden="true" />
+                            {calcLiveMetrics.marginPercent.toFixed(2)}%
+                          </span>
+                        </div>
+                      </div>
+
+                      {calcLiveMetrics.sellingPrice < calcOfficialPurchasePrice && (
+                        <p className="text-xs text-[#7A231E] bg-[#FDECEA] border border-[#E5A9A4] px-3 py-2">
+                          Selling price must be at least Official Luxuraa Purchase Price (
+                          {formatCurrency(calcOfficialPurchasePrice)}) before saving to your store.
+                        </p>
+                      )}
+
+                      {selectedCalcPiece && (
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <button
+                            type="button"
+                            disabled={
+                              activeReseller.status !== 'active' ||
+                              calcLiveMetrics.sellingPrice < selectedCalcPiece.resellerBasePrice
+                            }
+                            onClick={() => {
+                              const cleanPrice = roundCurrency(calcLiveMetrics.sellingPrice);
+                              setSellingPriceDrafts((prev) => ({
+                                ...prev,
+                                [selectedCalcPiece.id]: String(cleanPrice),
+                              }));
+                              onUpdateListingPrice(
+                                activeReseller.id,
+                                selectedCalcPiece.id,
+                                cleanPrice
+                              );
+                              setCalcFeedback(
+                                `Saved ${formatCurrency(cleanPrice)} for ${selectedCalcPiece.name} in ${activeReseller.boutiqueName}.`
+                              );
+                            }}
+                            className="inline-flex items-center gap-2 min-h-[40px] px-5 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Save My Selling Price to Store</span>
+                          </button>
+                          {calcFeedback && (
+                            <span className="text-xs text-[#15803D] font-medium">
+                              {calcFeedback}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="lg:col-span-6 bg-[#FDF5F2] border border-[#E4C8BC] overflow-hidden">
+                      <div className="px-4 py-2.5 border-b border-[#E4C8BC] flex items-center justify-between">
+                        <span className="text-xs font-medium text-[#522B14]">
+                          Quick Price vs. Earnings Comparison
+                        </span>
+                        <span className="text-[11px] text-[#78523B]">Click any row to test</span>
+                      </div>
+                      <table className="w-full text-left text-xs tabular-nums">
+                        <thead>
+                          <tr className="border-b border-[#EFE0D8] text-[#78523B]">
+                            <th className="py-2 px-4 font-medium">Reseller Selling Price</th>
+                            <th className="py-2 px-4 font-medium text-right">Reseller Earnings</th>
+                            <th className="py-2 px-4 font-medium text-right">Profit Margin</th>
+                            <th className="py-2 px-3 font-medium text-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#EFE0D8]">
+                          {calcComparisonRows.map((row) => (
+                            <tr
+                              key={row.sellingPrice}
+                              className={`hover:bg-[#FFFBF9] ${
+                                Math.abs(calcLiveMetrics.sellingPrice - row.sellingPrice) < 0.01
+                                  ? 'bg-[#FFFBF9]'
+                                  : ''
+                              }`}
+                            >
+                              <td className="py-2.5 px-4 font-medium text-[#522B14]">
+                                {formatCurrency(row.sellingPrice)}
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-medium text-[#15803D]">
+                                {formatCurrency(row.resellerEarnings)}
+                              </td>
+                              <td className="py-2.5 px-4 text-right text-[#6E4934]">
+                                {row.marginPercent.toFixed(2)}%
+                              </td>
+                              <td className="py-2.5 px-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCalcTestSellingPrice(String(row.sellingPrice));
+                                    setCalcFeedback('');
+                                  }}
+                                  className="text-[11px] font-medium text-[#8C5A2B] hover:text-[#522B14] underline cursor-pointer"
+                                >
+                                  Use
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </section>
+
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div>
                     <h2 className="font-display text-2xl font-medium text-[#522B14]">
                       Pick Jewellery for {activeReseller.boutiqueName}
                     </h2>
                     <p className="text-xs text-[#78523B] mt-1">
-                      Admin’s Base Price already includes jewellery cost, packing, and delivery.
-                      Just enter your commission and click “Add to My Store”.
+                      Set your own independent Selling Price above the Official Luxuraa Purchase
+                      Price and click “Add to My Store”.
                     </p>
                   </div>
 
@@ -1172,190 +1440,243 @@ export function ResellerPortal({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                  {filteredCatalog.map((piece) => {
-                    const isListed = listingMap.has(piece.id);
-                    const savedRetailPrice = listingMap.get(piece.id) ?? piece.price;
-                    const defaultComm = Math.max(0, savedRetailPrice - piece.resellerBasePrice);
-                    const draftStr = commissionDrafts[piece.id] ?? String(defaultComm);
-                    const commissionNum = Math.max(0, Number(draftStr) || 0);
-                    const customerPrice = piece.resellerBasePrice + commissionNum;
+                {filteredCatalog.length === 0 ? (
+                  <div className="bg-[#FFFBF9] border border-[#E4C8BC] p-10 text-center space-y-2">
+                    <p className="font-display text-2xl text-[#522B14]">
+                      No approved Luxuraa pieces available in this view yet
+                    </p>
+                    <p className="text-xs text-[#78523B]">
+                      Once Luxuraa Admin publishes jewellery items, they will appear here with their
+                      Official Luxuraa Purchase Price ready for your store.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                    {filteredCatalog.map((piece) => {
+                      const isListed = listingMap.has(piece.id);
+                      const savedRetailPrice =
+                        listingMap.get(piece.id) ??
+                        (piece.price >= piece.resellerBasePrice
+                          ? piece.price
+                          : piece.resellerBasePrice);
+                      const draftStr = sellingPriceDrafts[piece.id] ?? String(savedRetailPrice);
+                      const parsedSelling = roundCurrency(Math.max(0, Number(draftStr) || 0));
+                      const metrics = calculateResellerStoreMetrics(
+                        parsedSelling,
+                        piece.resellerBasePrice
+                      );
+                      const isValidSelling = parsedSelling >= piece.resellerBasePrice;
+                      const hasUnsavedPriceChange =
+                        isListed && Math.abs(parsedSelling - savedRetailPrice) > 0.005;
 
-                    const applyCommission = (comm: number) => {
-                      const clean = Math.max(0, Math.round(comm));
-                      setCommissionDrafts((prev) => ({...prev, [piece.id]: String(clean)}));
-                      if (isListed) {
-                        onUpdateListingPrice(
-                          activeReseller.id,
-                          piece.id,
-                          piece.resellerBasePrice + clean
-                        );
-                      }
-                    };
-
-                    return (
-                      <div
-                        key={piece.id}
-                        className={`bg-[#FFFBF9] border p-5 flex flex-col justify-between gap-4 transition-colors ${
-                          isListed ? 'border-[#B6824B]' : 'border-[#E4C8BC]'
-                        }`}
-                      >
-                        <div className="flex gap-4">
-                          <div className="w-24 aspect-square shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC]">
-                            <ResilientImage
-                              src={piece.image}
-                              alt={piece.imageAlt}
-                              title={piece.name}
-                              className="w-full h-full object-cover"
-                            />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-start justify-between gap-2">
-                              <div>
-                                <p className="text-[11px] text-[#8C5A2B]">
-                                  {piece.category} · {piece.sku}
-                                </p>
-                                <h3 className="font-display text-xl font-medium text-[#522B14] leading-snug">
-                                  {piece.name}
-                                </h3>
-                              </div>
-                              <span
-                                className={`text-[11px] font-medium px-2 py-0.5 shrink-0 ${
-                                  isListed
-                                    ? 'bg-[#F0FDF4] text-[#15803D] border border-[#BBF7D0]'
-                                    : 'bg-[#FDF5F2] text-[#78523B] border border-[#E4C8BC]'
-                                }`}
-                              >
-                                {isListed ? 'In My Store' : 'Not Added'}
-                              </span>
-                            </div>
-
-                            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#6E4934] tabular-nums">
-                              <span>
-                                Base Price:{' '}
-                                <strong className="text-[#522B14]">
-                                  {formatCurrency(piece.resellerBasePrice)}
-                                </strong>
-                              </span>
-                              <span>Stock: {piece.stockCount}</span>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Easy Commission Input + Quick Buttons */}
-                        <div className="pt-4 border-t border-[#EFE0D8] space-y-3">
-                          <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div className="flex items-center gap-2">
-                              <label
-                                htmlFor={`comm-${piece.id}`}
-                                className="text-xs text-[#78523B] whitespace-nowrap"
-                              >
-                                Your Commission (₹):
-                              </label>
-                              <input
-                                id={`comm-${piece.id}`}
-                                type="number"
-                                min={0}
-                                value={draftStr}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setCommissionDrafts((prev) => ({...prev, [piece.id]: val}));
-                                  const num = Math.max(0, Number(val) || 0);
-                                  if (isListed) {
-                                    onUpdateListingPrice(
-                                      activeReseller.id,
-                                      piece.id,
-                                      piece.resellerBasePrice + num
-                                    );
-                                  }
-                                }}
-                                className="w-20 min-h-[36px] px-2.5 py-1 text-sm font-medium bg-[#FFFDFC] border border-[#DFC1B4] text-[#15803D] tabular-nums focus:outline-none focus:border-[#8C5A2B]"
+                      return (
+                        <div
+                          key={piece.id}
+                          className={`bg-[#FFFBF9] border p-5 flex flex-col justify-between gap-4 transition-colors ${
+                            isListed ? 'border-[#B6824B]' : 'border-[#E4C8BC]'
+                          }`}
+                        >
+                          <div className="flex gap-4">
+                            <div className="w-24 aspect-square shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#E4C8BC]">
+                              <ResilientImage
+                                src={piece.image}
+                                alt={piece.imageAlt}
+                                title={piece.name}
+                                className="w-full h-full object-cover"
                               />
                             </div>
-
-                            <div className="flex items-center gap-1.5">
-                              {QUICK_COMMISSIONS.map((amt) => (
-                                <button
-                                  key={amt}
-                                  type="button"
-                                  onClick={() => applyCommission(amt)}
-                                  className={`px-2 py-1 text-[11px] border tabular-nums cursor-pointer transition-colors ${
-                                    commissionNum === amt
-                                      ? 'border-[#8C5A2B] bg-[#F8E6DF] text-[#522B14] font-medium'
-                                      : 'border-[#E4C8BC] bg-[#FDF5F2] text-[#78523B] hover:text-[#522B14]'
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <p className="text-[11px] text-[#8C5A2B]">
+                                    {piece.category} · {piece.sku}
+                                  </p>
+                                  <h3 className="font-display text-xl font-medium text-[#522B14] leading-snug">
+                                    {piece.name}
+                                  </h3>
+                                </div>
+                                <span
+                                  className={`text-[11px] font-medium px-2 py-0.5 shrink-0 ${
+                                    isListed
+                                      ? 'bg-[#F0FDF4] text-[#15803D] border border-[#BBF7D0]'
+                                      : 'bg-[#FDF5F2] text-[#78523B] border border-[#E4C8BC]'
                                   }`}
                                 >
-                                  +₹{amt}
-                                </button>
-                              ))}
+                                  {isListed ? 'In My Store' : 'Not Added'}
+                                </span>
+                              </div>
+
+                              <div className="mt-2.5 space-y-1 text-xs text-[#6E4934] tabular-nums">
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                                  <span>
+                                    Official Luxuraa Purchase Price (Read-Only):{' '}
+                                    <strong className="text-[#522B14]">
+                                      {formatCurrency(piece.resellerBasePrice)}
+                                    </strong>
+                                  </span>
+                                </div>
+                                {piece.price > 0 && (
+                                  <div className="flex items-center gap-2 text-[11px] text-[#78523B]">
+                                    <span>
+                                      Suggested Retail (Optional): {formatCurrency(piece.price)}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSellingPriceDrafts((prev) => ({
+                                          ...prev,
+                                          [piece.id]: String(piece.price),
+                                        }))
+                                      }
+                                      className="text-[#8C5A2B] underline hover:text-[#522B14] cursor-pointer"
+                                    >
+                                      Apply
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FDF5F2] px-3.5 py-2.5 text-xs tabular-nums">
-                            <div>
-                              <span className="text-[#78523B]">Customer Pays: </span>
-                              <strong className="text-sm text-[#522B14]">
-                                {formatCurrency(customerPrice)}
-                              </strong>
-                            </div>
-                            <div>
-                              <span className="text-[#78523B]">Your Commission: </span>
-                              <strong className="text-sm text-[#15803D]">
-                                +{formatCurrency(commissionNum)}
-                              </strong>
-                            </div>
-
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => handleCopyProductWhatsApp(piece, customerPrice)}
-                                title="Copy ready-to-send WhatsApp product pitch with your selling price"
-                                className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-medium border border-[#DFC1B4] bg-[#FFFBF9] text-[#522B14] hover:border-[#8C5A2B] transition-colors cursor-pointer"
-                              >
-                                {copiedProductId === piece.id ? (
-                                  <>
-                                    <Check className="w-3.5 h-3.5 text-[#15803D]" />
-                                    <span>Pitch Copied</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <MessageCircle className="w-3.5 h-3.5 text-[#8C5A2B]" />
-                                    <span>WhatsApp Pitch</span>
-                                  </>
-                                )}
-                              </button>
+                          <div className="pt-4 border-t border-[#EFE0D8] space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex items-center gap-2">
+                                <label
+                                  htmlFor={`sell-${piece.id}`}
+                                  className="text-xs text-[#522B14] font-medium whitespace-nowrap"
+                                >
+                                  Your Selling Price (₹):
+                                </label>
+                                <input
+                                  id={`sell-${piece.id}`}
+                                  type="number"
+                                  min={0}
+                                  step="0.01"
+                                  value={draftStr}
+                                  onChange={(e) => {
+                                    setSellingPriceDrafts((prev) => ({
+                                      ...prev,
+                                      [piece.id]: e.target.value,
+                                    }));
+                                  }}
+                                  className="w-28 min-h-[36px] px-2.5 py-1 text-sm font-medium bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums focus:outline-none focus:border-[#8C5A2B]"
+                                />
+                              </div>
 
                               <button
                                 type="button"
-                                disabled={activeReseller.status !== 'active'}
-                                onClick={() =>
-                                  onToggleListing(activeReseller.id, piece.id, customerPrice)
-                                }
-                                className={`inline-flex items-center gap-1.5 min-h-[38px] px-4 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                                  isListed
-                                    ? 'border border-[#8C5A2B] bg-[#FFFBF9] text-[#522B14] hover:bg-[#FDECEA] hover:text-[#7A231E] hover:border-[#E5A9A4]'
-                                    : 'bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020]'
-                                }`}
+                                onClick={() => {
+                                  setCalcProductId(piece.id);
+                                  setCalcTestSellingPrice(String(parsedSelling));
+                                  setCalcFeedback('');
+                                  window.scrollTo({top: 260, behavior: 'smooth'});
+                                }}
+                                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#8C5A2B] border border-[#E4C8BC] bg-[#FDF5F2] px-2.5 py-1.5 hover:border-[#8C5A2B] cursor-pointer"
                               >
-                                {isListed ? (
-                                  <>
-                                    <Check className="w-3.5 h-3.5 text-[#15803D]" />
-                                    <span>In My Store (Remove)</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Plus className="w-3.5 h-3.5" />
-                                    <span>Add to My Store</span>
-                                  </>
-                                )}
+                                <Calculator className="w-3 h-3" />
+                                <span>Test in Calculator</span>
                               </button>
+                            </div>
+
+                            {!isValidSelling && (
+                              <p className="text-[11px] text-[#7A231E] bg-[#FDECEA] border border-[#E5A9A4] px-2.5 py-1.5">
+                                Minimum selling price is {formatCurrency(piece.resellerBasePrice)}.
+                              </p>
+                            )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FDF5F2] px-3.5 py-2.5 text-xs tabular-nums">
+                              <div>
+                                <span className="text-[#78523B]">Your Earnings: </span>
+                                <strong
+                                  className={`text-sm ${
+                                    metrics.resellerEarnings < 0
+                                      ? 'text-[#7A231E]'
+                                      : 'text-[#15803D]'
+                                  }`}
+                                >
+                                  {metrics.resellerEarnings >= 0 ? '+' : ''}
+                                  {formatCurrency(metrics.resellerEarnings)}
+                                </strong>
+                              </div>
+                              <div>
+                                <span className="text-[#78523B]">Profit Margin: </span>
+                                <strong className="text-sm text-[#522B14]">
+                                  {metrics.marginPercent.toFixed(2)}%
+                                </strong>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                {hasUnsavedPriceChange && isValidSelling && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateListingPrice(
+                                        activeReseller.id,
+                                        piece.id,
+                                        parsedSelling
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 text-xs font-medium bg-[#15803D] text-white hover:bg-[#166534] cursor-pointer"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Save Selling Price</span>
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyProductWhatsApp(piece, parsedSelling)}
+                                  title="Copy ready-to-send WhatsApp product pitch with your selling price"
+                                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-medium border border-[#DFC1B4] bg-[#FFFBF9] text-[#522B14] hover:border-[#8C5A2B] transition-colors cursor-pointer"
+                                >
+                                  {copiedProductId === piece.id ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                                      <span>Pitch Copied</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <MessageCircle className="w-3.5 h-3.5 text-[#8C5A2B]" />
+                                      <span>WhatsApp</span>
+                                    </>
+                                  )}
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={
+                                    activeReseller.status !== 'active' ||
+                                    (!isListed && !isValidSelling)
+                                  }
+                                  onClick={() =>
+                                    onToggleListing(activeReseller.id, piece.id, parsedSelling)
+                                  }
+                                  className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                                    isListed
+                                      ? 'border border-[#8C5A2B] bg-[#FFFBF9] text-[#522B14] hover:bg-[#FDECEA] hover:text-[#7A231E] hover:border-[#E5A9A4]'
+                                      : 'bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020]'
+                                  }`}
+                                >
+                                  {isListed ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                                      <span>In My Store (Remove)</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Plus className="w-3.5 h-3.5" />
+                                      <span>Add to My Store</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
                             </div>
                           </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1731,18 +2052,16 @@ export function ResellerPortal({
                           if (next) {
                             setManualSize(next.sizes[0]);
                             const listedPrice = listingMap.get(next.id);
-                            if (listedPrice) {
-                              setManualCommission(
-                                String(Math.max(0, listedPrice - next.resellerBasePrice))
-                              );
-                            }
+                            setManualSellingPriceDraft(
+                              String(listedPrice ?? Math.max(next.price, next.resellerBasePrice))
+                            );
                           }
                         }}
                         className="w-full min-h-[42px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
                       >
                         {activeCatalog.map((p) => (
                           <option key={p.id} value={p.id}>
-                            {p.name} — Base {formatCurrency(p.resellerBasePrice)}
+                            {p.name} — Official Purchase {formatCurrency(p.resellerBasePrice)}
                           </option>
                         ))}
                       </select>
@@ -1750,17 +2069,22 @@ export function ResellerPortal({
 
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label htmlFor="mo-comm" className="block text-xs text-[#78523B] mb-1.5">
-                          Your Commission (₹)
+                        <label htmlFor="mo-sell" className="block text-xs text-[#78523B] mb-1.5">
+                          Your Selling Price (₹)
                         </label>
                         <input
-                          id="mo-comm"
+                          id="mo-sell"
                           type="number"
-                          min={0}
+                          min={manualBasePrice}
+                          step="0.01"
                           required
-                          value={manualCommission}
-                          onChange={(e) => setManualCommission(e.target.value)}
-                          className="w-full min-h-[42px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#15803D] font-medium tabular-nums"
+                          value={
+                            manualSellingPriceDraft !== ''
+                              ? manualSellingPriceDraft
+                              : String(manualSellingPrice)
+                          }
+                          onChange={(e) => setManualSellingPriceDraft(e.target.value)}
+                          className="w-full min-h-[42px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] font-medium tabular-nums"
                         />
                       </div>
                       <div>
@@ -1832,9 +2156,11 @@ export function ResellerPortal({
                   </div>
 
                   {manualUnitCalc && (
-                    <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-4 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs tabular-nums">
+                    <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-4 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs tabular-nums">
                       <div>
-                        <span className="text-[#78523B] block">Admin Base Price (All-In)</span>
+                        <span className="text-[#78523B] block">
+                          Official Purchase Price (Payable to {BRAND_NAME})
+                        </span>
                         <span className="text-base font-medium text-[#522B14]">
                           {formatCurrency(manualBasePrice * manualQty)}
                         </span>
@@ -1846,9 +2172,15 @@ export function ResellerPortal({
                         </span>
                       </div>
                       <div>
-                        <span className="text-[#78523B] block">Your Commission Earned</span>
+                        <span className="text-[#78523B] block">Reseller Earnings</span>
                         <span className="text-base font-medium text-[#15803D]">
                           +{formatCurrency(manualUnitCalc.sellerProfit * manualQty)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[#78523B] block">Profit Margin</span>
+                        <span className="text-base font-medium text-[#522B14]">
+                          {manualUnitCalc.marginPercent.toFixed(2)}%
                         </span>
                       </div>
                     </div>

@@ -57,6 +57,8 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   freeShippingThreshold: 0,
   weeklyPayoutDay: 'Every Monday',
   damagedReturnWindowHours: 48,
+  defaultDeliveryCost: 60,
+  defaultMarkupPercent: 26.1,
 };
 
 export const DEFAULT_CATALOG_TAXONOMY: CatalogTaxonomy = {

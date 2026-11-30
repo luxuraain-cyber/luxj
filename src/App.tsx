@@ -38,10 +38,12 @@ import type {
   WithdrawalRequest,
 } from './types';
 import {
+  calculateLuxuraaPricing,
   calculateUnitSellerMargin,
   formatBankSummary,
   formatCurrency,
   hasCompleteBankDetails,
+  roundCurrency,
 } from './utils/finance';
 import {Header} from './components/Header';
 import {ResilientImage} from './components/ResilientImage';
@@ -482,66 +484,83 @@ export default function App() {
     paymentMethod: PaymentMethod;
     giftWrap: boolean;
   }): PlatformOrder => {
-    const snapshots: OrderItemSnapshot[] = cartItems.map((item) => ({
-      productId: item.piece.id,
-      sku: item.piece.sku,
-      name: item.piece.name,
-      image: item.piece.image,
-      finish: item.finish,
-      size: item.size,
-      quantity: item.quantity,
-      unitRetailPrice: item.unitPrice,
-      unitResellerBasePrice: item.piece.resellerBasePrice,
-      unitRawWholesaleCost: item.piece.supplier.rawWholesaleCost,
-      unitAdminCommission: item.piece.supplier.adminCommission,
-      unitPackingCharge: item.piece.supplier.packingCharge,
-      unitDeliveryCharge: item.piece.supplier.deliveryCharge,
-      supplierId: item.piece.supplier.supplierId,
-      supplierName: item.piece.supplier.wholesalerName,
-      engravingNote: item.engravingNote,
-    }));
+    const snapshots: OrderItemSnapshot[] = cartItems.map((item) => {
+      const unitDeliveryCost = roundCurrency(item.piece.supplier.deliveryCharge);
+      const unitLandedCost = roundCurrency(
+        item.piece.supplier.landedCost ??
+          item.piece.supplier.rawWholesaleCost + unitDeliveryCost
+      );
+      const unitMarkupPercent = roundCurrency(
+        item.piece.supplier.markupPercent ?? settings.defaultMarkupPercent
+      );
+      const unitLuxuraaProfit = roundCurrency(
+        item.piece.supplier.luxuraaProfit ?? item.piece.supplier.adminCommission
+      );
 
-    const retailSubtotal = snapshots.reduce(
-      (sum, i) => sum + i.unitRetailPrice * i.quantity,
-      0
+      return {
+        productId: item.piece.id,
+        sku: item.piece.sku,
+        name: item.piece.name,
+        image: item.piece.image,
+        finish: item.finish,
+        size: item.size,
+        quantity: item.quantity,
+        unitRetailPrice: roundCurrency(item.unitPrice),
+        unitResellerBasePrice: roundCurrency(item.piece.resellerBasePrice),
+        unitRawWholesaleCost: roundCurrency(item.piece.supplier.rawWholesaleCost),
+        unitAdminCommission: unitLuxuraaProfit,
+        unitPackingCharge: roundCurrency(item.piece.supplier.packingCharge),
+        unitDeliveryCharge: unitDeliveryCost,
+        unitDeliveryCost,
+        unitLandedCost,
+        unitMarkupPercent,
+        unitLuxuraaProfit,
+        supplierId: item.piece.supplier.supplierId,
+        supplierName: item.piece.supplier.wholesalerName,
+        engravingNote: item.engravingNote,
+      };
+    });
+
+    const retailSubtotal = roundCurrency(
+      snapshots.reduce((sum, i) => sum + i.unitRetailPrice * i.quantity, 0)
     );
-    const resellerBaseTotal = snapshots.reduce(
-      (sum, i) => sum + i.unitResellerBasePrice * i.quantity,
-      0
+    const resellerBaseTotal = roundCurrency(
+      snapshots.reduce((sum, i) => sum + i.unitResellerBasePrice * i.quantity, 0)
     );
-    const rawWholesaleTotal = snapshots.reduce(
-      (sum, i) => sum + i.unitRawWholesaleCost * i.quantity,
-      0
+    const rawWholesaleTotal = roundCurrency(
+      snapshots.reduce((sum, i) => sum + i.unitRawWholesaleCost * i.quantity, 0)
     );
-    const adminCommissionTotal = snapshots.reduce(
-      (sum, i) => sum + i.unitAdminCommission * i.quantity,
-      0
+    const adminCommissionTotal = roundCurrency(
+      snapshots.reduce((sum, i) => sum + i.unitAdminCommission * i.quantity, 0)
     );
-    const packingTotal = snapshots.reduce(
-      (sum, i) => sum + i.unitPackingCharge * i.quantity,
-      0
+    const packingTotal = roundCurrency(
+      snapshots.reduce((sum, i) => sum + i.unitPackingCharge * i.quantity, 0)
     );
-    const deliveryTotal = snapshots.reduce(
-      (sum, i) => sum + i.unitDeliveryCharge * i.quantity,
-      0
+    const deliveryTotal = roundCurrency(
+      snapshots.reduce((sum, i) => sum + i.unitDeliveryCharge * i.quantity, 0)
     );
+    // Delivery cost inside Landed Cost is never double-charged; only apply extra customer shipping if explicitly configured
     const shippingFee =
-      settings.standardShippingFee > 0 && retailSubtotal < settings.freeShippingThreshold
-        ? settings.standardShippingFee
+      settings.standardShippingFee > 0 &&
+      (settings.freeShippingThreshold <= 0 || retailSubtotal < settings.freeShippingThreshold)
+        ? roundCurrency(settings.standardShippingFee)
         : 0;
-    const grandTotal = retailSubtotal + shippingFee;
+    const grandTotal = roundCurrency(retailSubtotal + shippingFee);
 
     let sellerEarnings = 0;
     let ownerMarkupProfit = adminCommissionTotal;
 
     if (activeBoutique) {
-      sellerEarnings = snapshots.reduce((sum, i) => {
-        const calc = calculateUnitSellerMargin(i.unitRetailPrice, i.unitResellerBasePrice);
-        return sum + calc.sellerProfit * i.quantity;
-      }, 0);
-      sellerEarnings = Math.round(sellerEarnings * 100) / 100;
+      sellerEarnings = roundCurrency(
+        snapshots.reduce((sum, i) => {
+          const calc = calculateUnitSellerMargin(i.unitRetailPrice, i.unitResellerBasePrice);
+          return sum + Math.max(0, calc.sellerProfit) * i.quantity;
+        }, 0)
+      );
     } else {
-      ownerMarkupProfit = retailSubtotal - rawWholesaleTotal - packingTotal - deliveryTotal;
+      ownerMarkupProfit = roundCurrency(
+        retailSubtotal - rawWholesaleTotal - packingTotal - deliveryTotal
+      );
     }
 
     const nowDate = new Date().toLocaleDateString('en-US', {
@@ -611,17 +630,34 @@ export default function App() {
     postalCode: string;
     paymentMethod: PaymentMethod;
   }): PlatformOrder => {
+    const cleanSellingPrice = roundCurrency(
+      Math.max(payload.piece.resellerBasePrice, payload.unitRetailPrice)
+    );
     const unitMargin = calculateUnitSellerMargin(
-      payload.unitRetailPrice,
+      cleanSellingPrice,
       payload.piece.resellerBasePrice
     );
-    const retailSubtotal = payload.unitRetailPrice * payload.quantity;
-    const resellerBaseTotal = payload.piece.resellerBasePrice * payload.quantity;
-    const rawWholesaleTotal = payload.piece.supplier.rawWholesaleCost * payload.quantity;
-    const adminCommissionTotal = payload.piece.supplier.adminCommission * payload.quantity;
-    const packingTotal = payload.piece.supplier.packingCharge * payload.quantity;
-    const deliveryTotal = payload.piece.supplier.deliveryCharge * payload.quantity;
-    const sellerEarnings = Math.round(unitMargin.sellerProfit * payload.quantity * 100) / 100;
+    const unitDeliveryCost = roundCurrency(payload.piece.supplier.deliveryCharge);
+    const unitLandedCost = roundCurrency(
+      payload.piece.supplier.landedCost ??
+        payload.piece.supplier.rawWholesaleCost + unitDeliveryCost
+    );
+    const unitMarkupPercent = roundCurrency(
+      payload.piece.supplier.markupPercent ?? settings.defaultMarkupPercent
+    );
+    const unitLuxuraaProfit = roundCurrency(
+      payload.piece.supplier.luxuraaProfit ?? payload.piece.supplier.adminCommission
+    );
+
+    const retailSubtotal = roundCurrency(cleanSellingPrice * payload.quantity);
+    const resellerBaseTotal = roundCurrency(payload.piece.resellerBasePrice * payload.quantity);
+    const rawWholesaleTotal = roundCurrency(
+      payload.piece.supplier.rawWholesaleCost * payload.quantity
+    );
+    const adminCommissionTotal = roundCurrency(unitLuxuraaProfit * payload.quantity);
+    const packingTotal = roundCurrency(payload.piece.supplier.packingCharge * payload.quantity);
+    const deliveryTotal = roundCurrency(unitDeliveryCost * payload.quantity);
+    const sellerEarnings = roundCurrency(Math.max(0, unitMargin.sellerProfit) * payload.quantity);
 
     const nowDate = new Date().toLocaleDateString('en-US', {
       month: 'short',
@@ -652,12 +688,16 @@ export default function App() {
           finish: payload.finish,
           size: payload.size,
           quantity: payload.quantity,
-          unitRetailPrice: payload.unitRetailPrice,
-          unitResellerBasePrice: payload.piece.resellerBasePrice,
-          unitRawWholesaleCost: payload.piece.supplier.rawWholesaleCost,
-          unitAdminCommission: payload.piece.supplier.adminCommission,
-          unitPackingCharge: payload.piece.supplier.packingCharge,
-          unitDeliveryCharge: payload.piece.supplier.deliveryCharge,
+          unitRetailPrice: cleanSellingPrice,
+          unitResellerBasePrice: roundCurrency(payload.piece.resellerBasePrice),
+          unitRawWholesaleCost: roundCurrency(payload.piece.supplier.rawWholesaleCost),
+          unitAdminCommission: unitLuxuraaProfit,
+          unitPackingCharge: roundCurrency(payload.piece.supplier.packingCharge),
+          unitDeliveryCharge: unitDeliveryCost,
+          unitDeliveryCost,
+          unitLandedCost,
+          unitMarkupPercent,
+          unitLuxuraaProfit,
           supplierId: payload.piece.supplier.supplierId,
           supplierName: payload.piece.supplier.wholesalerName,
         },
@@ -846,6 +886,14 @@ export default function App() {
     productId: string,
     retailPrice: number
   ) => {
+    const piece = products.find((p) => p.id === productId);
+    const cleanPrice = roundCurrency(retailPrice);
+    if (piece && cleanPrice < piece.resellerBasePrice) {
+      showToast(
+        `Selling price cannot be below Official Luxuraa Purchase Price (${formatCurrency(piece.resellerBasePrice)})`
+      );
+      return;
+    }
     setResellers((prev) =>
       prev.map((r) => {
         if (r.id !== resellerId) return r;
@@ -853,7 +901,7 @@ export default function App() {
         if (exists) {
           return {...r, listings: r.listings.filter((l) => l.productId !== productId)};
         }
-        return {...r, listings: [...r.listings, {productId, retailPrice}]};
+        return {...r, listings: [...r.listings, {productId, retailPrice: cleanPrice}]};
       })
     );
   };
@@ -863,17 +911,25 @@ export default function App() {
     productId: string,
     retailPrice: number
   ) => {
+    const piece = products.find((p) => p.id === productId);
+    const cleanPrice = roundCurrency(retailPrice);
+    if (piece && cleanPrice < piece.resellerBasePrice) {
+      showToast(
+        `Selling price cannot be below Official Luxuraa Purchase Price (${formatCurrency(piece.resellerBasePrice)})`
+      );
+      return;
+    }
     setResellers((prev) =>
       prev.map((r) => {
         if (r.id !== resellerId) return r;
         const exists = r.listings.some((l) => l.productId === productId);
         if (!exists) {
-          return {...r, listings: [...r.listings, {productId, retailPrice}]};
+          return {...r, listings: [...r.listings, {productId, retailPrice: cleanPrice}]};
         }
         return {
           ...r,
           listings: r.listings.map((l) =>
-            l.productId === productId ? {...l, retailPrice} : l
+            l.productId === productId ? {...l, retailPrice: cleanPrice} : l
           ),
         };
       })
@@ -936,34 +992,96 @@ export default function App() {
     productId: string,
     pricing: {
       rawWholesaleCost: number;
-      adminCommission: number;
-      packingCharge: number;
       deliveryCharge: number;
+      markupPercent: number;
+      usesCustomDelivery?: boolean;
+      usesCustomMarkup?: boolean;
     }
   ) => {
-    const newBase =
-      pricing.rawWholesaleCost +
-      pricing.adminCommission +
-      pricing.packingCharge +
-      pricing.deliveryCharge;
+    const calc = calculateLuxuraaPricing({
+      supplierCost: pricing.rawWholesaleCost,
+      deliveryCost: pricing.deliveryCharge,
+      markupPercent: pricing.markupPercent,
+    });
+    const usesCustomDelivery =
+      pricing.usesCustomDelivery ??
+      Math.abs(calc.deliveryCost - settings.defaultDeliveryCost) > 0.001;
+    const usesCustomMarkup =
+      pricing.usesCustomMarkup ??
+      Math.abs(calc.markupPercent - settings.defaultMarkupPercent) > 0.001;
+
     setProducts((prev) =>
       prev.map((p) =>
         p.id === productId
           ? {
               ...p,
-              resellerBasePrice: newBase,
+              resellerBasePrice: calc.resellerPurchasePrice,
               supplier: {
                 ...p.supplier,
-                rawWholesaleCost: pricing.rawWholesaleCost,
-                adminCommission: pricing.adminCommission,
-                packingCharge: pricing.packingCharge,
-                deliveryCharge: pricing.deliveryCharge,
+                rawWholesaleCost: calc.supplierCost,
+                deliveryCharge: calc.deliveryCost,
+                markupPercent: calc.markupPercent,
+                landedCost: calc.landedCost,
+                luxuraaProfit: calc.luxuraaProfit,
+                adminCommission: calc.luxuraaProfit,
+                packingCharge: 0,
+                usesCustomDelivery,
+                usesCustomMarkup,
               },
             }
           : p
       )
     );
-    showToast(`Updated cost breakdown — New Base Price: ${formatCurrency(newBase)}`);
+    showToast(
+      `Updated pricing — Official Reseller Purchase Price: ${formatCurrency(calc.resellerPurchasePrice)}`
+    );
+  };
+
+  const handleRecalculateProductsPricing = (
+    productIds: string[],
+    overrideCustom: boolean
+  ) => {
+    if (productIds.length === 0) return;
+    const selectedSet = new Set(productIds);
+    setProducts((prev) =>
+      prev.map((p) => {
+        if (!selectedSet.has(p.id)) return p;
+        const delivery =
+          overrideCustom || !p.supplier.usesCustomDelivery
+            ? settings.defaultDeliveryCost
+            : p.supplier.deliveryCharge;
+        const markup =
+          overrideCustom || !p.supplier.usesCustomMarkup
+            ? settings.defaultMarkupPercent
+            : (p.supplier.markupPercent ?? settings.defaultMarkupPercent);
+
+        const calc = calculateLuxuraaPricing({
+          supplierCost: p.supplier.rawWholesaleCost,
+          deliveryCost: delivery,
+          markupPercent: markup,
+        });
+
+        return {
+          ...p,
+          resellerBasePrice: calc.resellerPurchasePrice,
+          supplier: {
+            ...p.supplier,
+            rawWholesaleCost: calc.supplierCost,
+            deliveryCharge: calc.deliveryCost,
+            markupPercent: calc.markupPercent,
+            landedCost: calc.landedCost,
+            luxuraaProfit: calc.luxuraaProfit,
+            adminCommission: calc.luxuraaProfit,
+            packingCharge: 0,
+            usesCustomDelivery: overrideCustom ? false : p.supplier.usesCustomDelivery,
+            usesCustomMarkup: overrideCustom ? false : p.supplier.usesCustomMarkup,
+          },
+        };
+      })
+    );
+    showToast(
+      `Recalculated official pricing for ${productIds.length} product${productIds.length === 1 ? '' : 's'}.`
+    );
   };
 
   const handleAdjustStock = (productId: string, delta: number) => {
@@ -1214,37 +1332,53 @@ export default function App() {
   const handleApproveSupplierProduct = (
     productId: string,
     pricing: {
-      adminCommission: number;
-      packingCharge: number;
       deliveryCharge: number;
+      markupPercent: number;
       suggestedRetail: number;
+      usesCustomDelivery?: boolean;
+      usesCustomMarkup?: boolean;
     }
   ) => {
     setProducts((prev) =>
       prev.map((p) => {
         if (p.id !== productId) return p;
-        const newBase =
-          p.supplier.rawWholesaleCost +
-          pricing.adminCommission +
-          pricing.packingCharge +
-          pricing.deliveryCharge;
+        const calc = calculateLuxuraaPricing({
+          supplierCost: p.supplier.rawWholesaleCost,
+          deliveryCost: pricing.deliveryCharge,
+          markupPercent: pricing.markupPercent,
+        });
+        const usesCustomDelivery =
+          pricing.usesCustomDelivery ??
+          Math.abs(calc.deliveryCost - settings.defaultDeliveryCost) > 0.001;
+        const usesCustomMarkup =
+          pricing.usesCustomMarkup ??
+          Math.abs(calc.markupPercent - settings.defaultMarkupPercent) > 0.001;
+
         return {
           ...p,
           active: true,
           approvalStatus: 'approved',
           availability: 'In Stock · Pan-India Delivery Included',
-          resellerBasePrice: newBase,
-          price: Math.max(pricing.suggestedRetail, newBase),
+          resellerBasePrice: calc.resellerPurchasePrice,
+          price: roundCurrency(
+            pricing.suggestedRetail > 0 ? pricing.suggestedRetail : calc.resellerPurchasePrice
+          ),
           supplier: {
             ...p.supplier,
-            adminCommission: pricing.adminCommission,
-            packingCharge: pricing.packingCharge,
-            deliveryCharge: pricing.deliveryCharge,
+            rawWholesaleCost: calc.supplierCost,
+            deliveryCharge: calc.deliveryCost,
+            markupPercent: calc.markupPercent,
+            landedCost: calc.landedCost,
+            luxuraaProfit: calc.luxuraaProfit,
+            adminCommission: calc.luxuraaProfit,
+            packingCharge: 0,
+            usesCustomDelivery,
+            usesCustomMarkup,
           },
         };
       })
     );
-    showToast('Product approved with your commission and published to all resellers');
+    showToast('Product approved with Luxuraa automatic pricing and published to resellers');
   };
 
   const handleRejectSupplierProduct = (productId: string) => {
@@ -1445,6 +1579,7 @@ export default function App() {
             onToggleSupplierStatus={handleToggleSupplierStatus}
             onSettleSupplierPayout={handleSettleSupplierPayout}
             onUpdateProductPricing={handleUpdateProductPricing}
+            onRecalculateProductsPricing={handleRecalculateProductsPricing}
             onAdjustStock={handleAdjustStock}
             onToggleProductActive={handleToggleProductActive}
             onUpdateShipment={handleUpdateShipment}

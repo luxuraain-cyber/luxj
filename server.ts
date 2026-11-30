@@ -9,6 +9,7 @@ import {
 } from './server/lib/authService.ts';
 import {isServerSupabaseConfigured} from './server/lib/supabaseAdmin.ts';
 import {authRouter} from './server/routes/auth.ts';
+import {pricingRouter} from './server/routes/pricing.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -115,6 +116,9 @@ async function startServer() {
 
   // Privileged Phase 1 auth routes
   app.use('/api/auth', authRouter);
+
+  // Automatic Luxuraa pricing, reseller profit calculator & checkout snapshot routes
+  app.use('/api', pricingRouter);
 
   // Unknown API endpoints return JSON 404
   app.use('/api', (_req: Request, res: Response) => {

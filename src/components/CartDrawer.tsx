@@ -8,7 +8,7 @@ import type {
   ResellerAccount,
 } from '../types';
 import {BRAND_NAME} from '../data/catalog';
-import {formatCurrency} from '../utils/finance';
+import {formatCurrency, roundCurrency} from '../utils/finance';
 import {ResilientImage} from './ResilientImage';
 
 interface CartDrawerProps {
@@ -71,14 +71,17 @@ export function CartDrawer({
 
   if (!isOpen) return null;
 
-  const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+  const subtotal = roundCurrency(
+    items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
+  );
   const shipping =
     subtotal === 0
       ? 0
-      : settings.standardShippingFee > 0 && subtotal < settings.freeShippingThreshold
-        ? settings.standardShippingFee
+      : settings.standardShippingFee > 0 &&
+          (settings.freeShippingThreshold <= 0 || subtotal < settings.freeShippingThreshold)
+        ? roundCurrency(settings.standardShippingFee)
         : 0;
-  const total = subtotal + shipping;
+  const total = roundCurrency(subtotal + shipping);
 
   const handleCheckoutSubmit = (e: FormEvent) => {
     e.preventDefault();

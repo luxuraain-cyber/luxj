@@ -13,6 +13,20 @@ import {
   updatePasswordResult,
   updateProfileResult,
 } from '../server/lib/authService.ts';
+import {
+  calculateAdminPricingPreviewResult,
+  calculateOrCreateOrderResult,
+  calculateResellerProfitResult,
+  getAdminOrdersFinancialResult,
+  getAdminPricingSettingsResult,
+  getPublicStorefrontCatalogResult,
+  listAdminPricingProductsResult,
+  listResellerCatalogProductsResult,
+  recalculateAdminProductsPricingResult,
+  updateAdminPricingSettingsResult,
+  upsertAdminPricingProductResult,
+  upsertResellerListingResult,
+} from '../server/lib/pricingService.ts';
 import {isServerSupabaseConfigured} from '../server/lib/supabaseAdmin.ts';
 import {
   getAuthorizationHeader,
@@ -219,6 +233,194 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       }
       const body = await readJsonBody(req);
       const result = await registerIntentResult(auth.user, body);
+      sendJson(res, result.status, result.body);
+      return;
+    }
+
+    if (route === 'pricing/settings') {
+      const auth = await authenticateBearerHeader(getAuthorizationHeader(req));
+      if (!auth.ok) {
+        sendJson(res, auth.status, {error: auth.error});
+        return;
+      }
+      if (method === 'GET') {
+        const result = await getAdminPricingSettingsResult(auth.user);
+        sendJson(res, result.status, result.body);
+        return;
+      }
+      if (method === 'PUT') {
+        const body = await readJsonBody(req);
+        const result = await updateAdminPricingSettingsResult(auth.user, body);
+        sendJson(res, result.status, result.body);
+        return;
+      }
+      sendJson(res, 405, {error: 'Method not allowed.'});
+      return;
+    }
+
+    if (route === 'pricing/calculate') {
+      if (method !== 'POST') {
+        sendJson(res, 405, {error: 'Method not allowed.'});
+        return;
+      }
+      const auth = await authenticateBearerHeader(getAuthorizationHeader(req));
+      if (!auth.ok) {
+        sendJson(res, auth.status, {error: auth.error});
+        return;
+      }
+      const body = await readJsonBody(req);
+      const result = await calculateAdminPricingPreviewResult(auth.user, body);
+      sendJson(res, result.status, result.body);
+      return;
+    }
+
+    if (route === 'pricing/recalculate') {
+      if (method !== 'POST') {
+        sendJson(res, 405, {error: 'Method not allowed.'});
+        return;
+      }
+      const auth = await authenticateBearerHeader(getAuthorizationHeader(req));
+      if (!auth.ok) {
+        sendJson(res, auth.status, {error: auth.error});
+        return;
+      }
+      const body = await readJsonBody(req);
+      const result = await recalculateAdminProductsPricingResult(auth.user, body);
+      sendJson(res, result.status, result.body);
+      return;
+    }
+
+    if (route === 'pricing/products') {
+      const auth = await authenticateBearerHeader(getAuthorizationHeader(req));
+      if (!auth.ok) {
+        sendJson(res, auth.status, {error: auth.error});
+        return;
+      }
+      if (method === 'GET') {
+        const result = await listAdminPricingProductsResult(auth.user);
+        sendJson(res, result.status, result.body);
+        return;
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = await upsertAdminPricingProductResult(auth.user, body);
+        sendJson(res, result.status, result.body);
+        return;
+      }
+      sendJson(res, 405, {error: 'Method not allowed.'});
+      return;
+    }
+
+    if (route.startsWith('pricing/products/')) {
+      if (method !== 'PUT') {
+        sendJson(res, 405, {error: 'Method not allowed.'});
+        return;
+      }
+      const auth = await authenticateBearerHeader(getAuthorizationHeader(req));
+      if (!auth.ok) {
+        sendJson(res, auth.status, {error: auth.error});
+        return;
+      }
+      const productId = route.slice('pricing/products/'.length);
+      const body = await readJsonBody(req);
+      const result = await upsertAdminPricingProductResult(auth.user, body, productId);
+      sendJson(res, result.status, result.body);
+      return;
+    }
+
+    if (route === 'pricing/orders') {
+      if (method !== 'GET') {
+        sendJson(res, 405, {error: 'Method not allowed.'});
+        return;
+      }
+      const auth = await authenticateBearerHeader(getAuthorizationHeader(req));
+      if (!auth.ok) {
+        sendJson(res, auth.status, {error: auth.error});
+        return;
+      }
+      const result = await getAdminOrdersFinancialResult(auth.user);
+      sendJson(res, result.status, result.body);
+      return;
+    }
+
+    if (route === 'reseller/products') {
+      if (method !== 'GET') {
+        sendJson(res, 405, {error: 'Method not allowed.'});
+        return;
+      }
+      const auth = await authenticateBearerHeader(getAuthorizationHeader(req));
+      if (!auth.ok) {
+        sendJson(res, auth.status, {error: auth.error});
+        return;
+      }
+      const result = await listResellerCatalogProductsResult(
+        auth.user,
+        getQueryParam(req, 'storeId')
+      );
+      sendJson(res, result.status, result.body);
+      return;
+    }
+
+    if (route === 'reseller/calculator') {
+      if (method !== 'POST') {
+        sendJson(res, 405, {error: 'Method not allowed.'});
+        return;
+      }
+      const auth = await authenticateBearerHeader(getAuthorizationHeader(req));
+      if (!auth.ok) {
+        sendJson(res, auth.status, {error: auth.error});
+        return;
+      }
+      const body = await readJsonBody(req);
+      const result = await calculateResellerProfitResult(auth.user, body);
+      sendJson(res, result.status, result.body);
+      return;
+    }
+
+    if (route === 'reseller/listings') {
+      if (method !== 'PUT') {
+        sendJson(res, 405, {error: 'Method not allowed.'});
+        return;
+      }
+      const auth = await authenticateBearerHeader(getAuthorizationHeader(req));
+      if (!auth.ok) {
+        sendJson(res, auth.status, {error: auth.error});
+        return;
+      }
+      const body = await readJsonBody(req);
+      const result = await upsertResellerListingResult(auth.user, body);
+      sendJson(res, result.status, result.body);
+      return;
+    }
+
+    if (route === 'storefront/catalog') {
+      if (method !== 'GET') {
+        sendJson(res, 405, {error: 'Method not allowed.'});
+        return;
+      }
+      const result = await getPublicStorefrontCatalogResult(getQueryParam(req, 'boutiqueSlug'));
+      sendJson(res, result.status, result.body);
+      return;
+    }
+
+    if (route === 'checkout/calculate') {
+      if (method !== 'POST') {
+        sendJson(res, 405, {error: 'Method not allowed.'});
+        return;
+      }
+      const body = await readJsonBody(req);
+      const result = await calculateOrCreateOrderResult(body, false);
+      sendJson(res, result.status, result.body);
+      return;
+    }
+
+    if (route === 'orders') {
+      if (method !== 'POST') {
+        sendJson(res, 405, {error: 'Method not allowed.'});
+        return;
+      }
+      const body = await readJsonBody(req);
+      const result = await calculateOrCreateOrderResult(body, true);
       sendJson(res, result.status, result.body);
       return;
     }
