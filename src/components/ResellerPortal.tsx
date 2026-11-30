@@ -32,6 +32,7 @@ import {
   calculateUnitSellerMargin,
   computeSellerBalances,
   formatCurrency,
+  hasCompleteBankDetails,
   slugifyBoutique,
 } from '../utils/finance';
 import {ResilientImage} from './ResilientImage';
@@ -134,6 +135,7 @@ export function ResellerPortal({
   const [regBankName, setRegBankName] = useState('');
   const [regAccountNum, setRegAccountNum] = useState('');
   const [regIfsc, setRegIfsc] = useState('');
+  const [regAddBankLater, setRegAddBankLater] = useState(false);
   const [regError, setRegError] = useState('');
 
   // Bank Account update & Weekly Withdrawal state
@@ -306,16 +308,17 @@ export function ResellerPortal({
 
   const handleRegisterSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (!regName.trim() || !regEmail.trim() || !regBoutique.trim()) {
+      setRegError('Please fill in your full name, email address, and store name.');
+      return;
+    }
     if (
-      !regName.trim() ||
-      !regEmail.trim() ||
-      !regBoutique.trim() ||
-      !regHolder.trim() ||
-      !regBankName.trim() ||
-      !regAccountNum.trim() ||
-      !regIfsc.trim()
+      !regAddBankLater &&
+      (!regHolder.trim() || !regBankName.trim() || !regAccountNum.trim() || !regIfsc.trim())
     ) {
-      setRegError('Please fill in your store name and complete bank account details.');
+      setRegError(
+        'Please complete bank account details or choose "Add bank account details later".'
+      );
       return;
     }
     const baseSlug = slugifyBoutique(regBoutique);
@@ -332,12 +335,19 @@ export function ResellerPortal({
       email: regEmail.trim(),
       boutiqueName: regBoutique.trim(),
       slug: uniqueSlug,
-      bankDetails: {
-        accountHolderName: regHolder.trim(),
-        bankName: regBankName.trim(),
-        accountNumber: regAccountNum.trim(),
-        routingOrIfsc: regIfsc.trim().toUpperCase(),
-      },
+      bankDetails: regAddBankLater
+        ? {
+            accountHolderName: regHolder.trim() || regName.trim(),
+            bankName: '',
+            accountNumber: '',
+            routingOrIfsc: '',
+          }
+        : {
+            accountHolderName: regHolder.trim(),
+            bankName: regBankName.trim(),
+            accountNumber: regAccountNum.trim(),
+            routingOrIfsc: regIfsc.trim().toUpperCase(),
+          },
       customDomain: regCustomDomain.trim() || undefined,
     });
     setRegName('');
@@ -348,6 +358,7 @@ export function ResellerPortal({
     setRegBankName('');
     setRegAccountNum('');
     setRegIfsc('');
+    setRegAddBankLater(false);
     setRegError('');
     setShowRegisterModal(false);
     setActiveTab('store');
@@ -377,7 +388,7 @@ export function ResellerPortal({
   const handleSubmitWithdrawal = (e: FormEvent) => {
     e.preventDefault();
     if (!activeReseller) return;
-    if (!activeReseller.bankDetails.accountNumber.trim()) {
+    if (!hasCompleteBankDetails(activeReseller.bankDetails)) {
       setWithdrawFeedback('Please add your bank account details first so Admin can transfer your payout.');
       return;
     }
@@ -451,18 +462,38 @@ export function ResellerPortal({
       <div className="max-w-7xl mx-auto px-6 lg:px-10 space-y-8">
         {/* Top Reseller Header Bar */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-7 border-b border-[#E4C8BC]">
-          <div>
-            <p className="font-display italic text-base text-[#8C5A2B]">
-              {BRAND_NAME} Reseller Dashboard · Weekly Bank Payouts ({settings.weeklyPayoutDay})
-            </p>
-            <h1 className="mt-1.5 font-display text-3xl sm:text-4xl font-medium text-[#522B14]">
-              {activeReseller ? activeReseller.boutiqueName : 'Open Your Jewellery Store'}
-            </h1>
-            <p className="mt-2 text-sm text-[#6E4934] max-w-2xl">
-              Add jewellery to your personal store page, set your own commission, and share your
-              link with customers. {BRAND_NAME} collects prepaid payment, accepts, packs & ships,
-              and sends your commission to your bank {settings.weeklyPayoutDay.toLowerCase()}.
-            </p>
+          <div className="flex items-start gap-4">
+            {activeReseller?.emblemUrl && (
+              <img
+                src={activeReseller.emblemUrl}
+                alt={`${activeReseller.boutiqueName} emblem`}
+                referrerPolicy="no-referrer"
+                className="w-14 h-14 rounded-full object-cover border border-[#D4A67C] bg-[#FFFBF9] shrink-0 mt-1"
+              />
+            )}
+            <div>
+              <p className="font-display italic text-base text-[#8C5A2B]">
+                {BRAND_NAME} Reseller Dashboard · Weekly Bank Payouts ({settings.weeklyPayoutDay})
+              </p>
+              <h1 className="mt-1.5 font-display text-3xl sm:text-4xl font-medium text-[#522B14]">
+                {activeReseller ? activeReseller.boutiqueName : 'Open Your Jewellery Store'}
+              </h1>
+              {activeReseller && (
+                <p className="mt-1 text-xs text-[#8C5A2B]">
+                  Owner: {activeReseller.ownerName}
+                  {activeReseller.managedByAdmin ? ` · Handled by ${BRAND_NAME} Admin` : ''}
+                  {' · '}
+                  {hasCompleteBankDetails(activeReseller.bankDetails)
+                    ? `Bank: ${activeReseller.bankDetails.bankName}`
+                    : 'Bank account pending (Add later)'}
+                </p>
+              )}
+              <p className="mt-2 text-sm text-[#6E4934] max-w-2xl">
+                Add jewellery to your personal store page, set your own commission, and share your
+                link with customers. {BRAND_NAME} collects prepaid payment, accepts, packs & ships,
+                and sends your commission to your bank {settings.weeklyPayoutDay.toLowerCase()}.
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -479,6 +510,7 @@ export function ResellerPortal({
                 {resellers.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.boutiqueName}
+                    {r.managedByAdmin ? ' (Admin-Handled)' : ''}
                     {r.status === 'pending_approval'
                       ? ' (Pending Approval)'
                       : r.status === 'paused'
@@ -600,70 +632,88 @@ export function ResellerPortal({
               </div>
 
               <div className="space-y-3 pt-4 border-t border-[#EFE0D8]">
-                <div className="flex items-center gap-2">
-                  <Landmark className="w-4 h-4 text-[#8C5A2B]" aria-hidden="true" />
-                  <h3 className="text-xs font-medium text-[#522B14] uppercase tracking-wider">
-                    2. Bank Account for Weekly Monday Commission Transfers
-                  </h3>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Landmark className="w-4 h-4 text-[#8C5A2B]" aria-hidden="true" />
+                    <h3 className="text-xs font-medium text-[#522B14] uppercase tracking-wider">
+                      2. Bank Account for Weekly Monday Commission Transfers
+                    </h3>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs text-[#522B14] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={regAddBankLater}
+                      onChange={(e) => setRegAddBankLater(e.target.checked)}
+                      className="accent-[#5A3118] w-4 h-4"
+                    />
+                    <span>Bank account will be added later</span>
+                  </label>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                  <div>
-                    <label htmlFor="reg-holder" className="block text-xs text-[#78523B] mb-1.5">
-                      Account Holder Name
-                    </label>
-                    <input
-                      id="reg-holder"
-                      type="text"
-                      required
-                      value={regHolder}
-                      onChange={(e) => setRegHolder(e.target.value)}
-                      placeholder="Priya Mehta"
-                      className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
-                    />
+                {regAddBankLater ? (
+                  <p className="text-xs text-[#78523B] bg-[#FDF5F2] border border-[#EFE0D8] p-3">
+                    Your store can open immediately without bank details. Add your bank account
+                    anytime later in the Payouts tab before requesting Monday transfers.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div>
+                      <label htmlFor="reg-holder" className="block text-xs text-[#78523B] mb-1.5">
+                        Account Holder Name
+                      </label>
+                      <input
+                        id="reg-holder"
+                        type="text"
+                        required={!regAddBankLater}
+                        value={regHolder}
+                        onChange={(e) => setRegHolder(e.target.value)}
+                        placeholder="Priya Mehta"
+                        className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="reg-bank" className="block text-xs text-[#78523B] mb-1.5">
+                        Bank Name
+                      </label>
+                      <input
+                        id="reg-bank"
+                        type="text"
+                        required={!regAddBankLater}
+                        value={regBankName}
+                        onChange={(e) => setRegBankName(e.target.value)}
+                        placeholder="HDFC Bank / SBI / ICICI"
+                        className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="reg-acc" className="block text-xs text-[#78523B] mb-1.5">
+                        Account Number / IBAN
+                      </label>
+                      <input
+                        id="reg-acc"
+                        type="text"
+                        required={!regAddBankLater}
+                        value={regAccountNum}
+                        onChange={(e) => setRegAccountNum(e.target.value)}
+                        placeholder="50100239847741"
+                        className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums focus:outline-none focus:border-[#8C5A2B]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="reg-ifsc" className="block text-xs text-[#78523B] mb-1.5">
+                        IFSC / Routing / SWIFT
+                      </label>
+                      <input
+                        id="reg-ifsc"
+                        type="text"
+                        required={!regAddBankLater}
+                        value={regIfsc}
+                        onChange={(e) => setRegIfsc(e.target.value)}
+                        placeholder="HDFC0001245"
+                        className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] uppercase focus:outline-none focus:border-[#8C5A2B]"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label htmlFor="reg-bank" className="block text-xs text-[#78523B] mb-1.5">
-                      Bank Name
-                    </label>
-                    <input
-                      id="reg-bank"
-                      type="text"
-                      required
-                      value={regBankName}
-                      onChange={(e) => setRegBankName(e.target.value)}
-                      placeholder="HDFC Bank / SBI / ICICI"
-                      className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="reg-acc" className="block text-xs text-[#78523B] mb-1.5">
-                      Account Number / IBAN
-                    </label>
-                    <input
-                      id="reg-acc"
-                      type="text"
-                      required
-                      value={regAccountNum}
-                      onChange={(e) => setRegAccountNum(e.target.value)}
-                      placeholder="50100239847741"
-                      className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums focus:outline-none focus:border-[#8C5A2B]"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="reg-ifsc" className="block text-xs text-[#78523B] mb-1.5">
-                      IFSC / Routing / SWIFT
-                    </label>
-                    <input
-                      id="reg-ifsc"
-                      type="text"
-                      required
-                      value={regIfsc}
-                      onChange={(e) => setRegIfsc(e.target.value)}
-                      placeholder="HDFC0001245"
-                      className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] uppercase focus:outline-none focus:border-[#8C5A2B]"
-                    />
-                  </div>
-                </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
@@ -754,7 +804,9 @@ export function ResellerPortal({
                   {formatCurrency(balances.totalPaidOut)}
                 </p>
                 <p className="mt-1 text-xs text-[#78523B] truncate">
-                  {activeReseller.bankDetails.bankName}
+                  {hasCompleteBankDetails(activeReseller.bankDetails)
+                    ? activeReseller.bankDetails.bankName
+                    : 'Bank account pending (Add later)'}
                 </p>
               </div>
             </div>
@@ -1467,16 +1519,27 @@ export function ResellerPortal({
                         <span className="block font-medium text-[#522B14]">
                           Sending to Registered Bank Account:
                         </span>
-                        <span className="block mt-0.5">
-                          {activeReseller.bankDetails.accountHolderName} ·{' '}
-                          {activeReseller.bankDetails.bankName} ({activeReseller.bankDetails.accountNumber})
-                        </span>
+                        {hasCompleteBankDetails(activeReseller.bankDetails) ? (
+                          <span className="block mt-0.5 tabular-nums">
+                            {activeReseller.bankDetails.accountHolderName} ·{' '}
+                            {activeReseller.bankDetails.bankName} (
+                            {activeReseller.bankDetails.accountNumber})
+                          </span>
+                        ) : (
+                          <span className="block mt-0.5 text-[#B45309]">
+                            Bank account pending — add bank details on the right before requesting
+                            a Monday payout.
+                          </span>
+                        )}
                       </div>
 
                       <button
                         type="submit"
-                        disabled={balances.availableToWithdraw <= 0}
-                        className="w-full min-h-[46px] px-6 py-2.5 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-45 transition-colors cursor-pointer"
+                        disabled={
+                          balances.availableToWithdraw <= 0 ||
+                          !hasCompleteBankDetails(activeReseller.bankDetails)
+                        }
+                        className="w-full min-h-[46px] px-6 py-2.5 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                       >
                         Request {settings.weeklyPayoutDay} Bank Payout
                       </button>
@@ -1494,6 +1557,13 @@ export function ResellerPortal({
                       </div>
                       <Building2 className="w-5 h-5 text-[#8C5A2B] shrink-0" aria-hidden="true" />
                     </div>
+
+                    {!hasCompleteBankDetails(activeReseller.bankDetails) && (
+                      <div className="p-3 text-xs bg-[#FFFBEB] border border-[#D4A67C] text-[#522B14]">
+                        Bank account not added yet. Add {activeReseller.ownerName}&apos;s bank
+                        details below whenever ready for weekly Monday transfers.
+                      </div>
+                    )}
 
                     <form onSubmit={handleSaveBankDetails} className="space-y-4">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

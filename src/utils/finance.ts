@@ -1,4 +1,4 @@
-import type {PlatformOrder, WithdrawalRequest} from '../types';
+import type {BankDetails, PlatformOrder, WithdrawalRequest} from '../types';
 
 export interface UnitSellerMargin {
   sellingPrice: number;
@@ -67,6 +67,26 @@ export function computeSellerBalances(
     totalPaidOut: Math.round(totalPaidOut * 100) / 100,
     availableToWithdraw,
   };
+}
+
+export function hasCompleteBankDetails(bank?: BankDetails | null): boolean {
+  if (!bank) return false;
+  return Boolean(
+    bank.accountHolderName.trim() &&
+      bank.bankName.trim() &&
+      bank.accountNumber.trim() &&
+      bank.routingOrIfsc.trim()
+  );
+}
+
+export function formatBankSummary(bank?: BankDetails | null): string {
+  if (!bank || !bank.bankName.trim() || !bank.accountNumber.trim()) {
+    return 'Bank account pending (Add later)';
+  }
+  const digits = bank.accountNumber.replace(/\s+/g, '');
+  const tail = digits.slice(-4) || digits;
+  const holder = bank.accountHolderName.trim();
+  return holder ? `${bank.bankName.trim()} •••• ${tail} (${holder})` : `${bank.bankName.trim()} •••• ${tail}`;
 }
 
 export function formatCurrency(amount: number): string {

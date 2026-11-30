@@ -4,18 +4,22 @@ import {
   Check,
   CheckCircle2,
   Download,
+  ExternalLink,
   Factory,
   Landmark,
   PackageCheck,
+  Pencil,
   Plus,
   Printer,
   RotateCcw,
   ShieldCheck,
+  Store,
   Truck,
   UserCheck,
   X,
 } from 'lucide-react';
 import type {
+  BankDetails,
   DamageClaim,
   DamageClaimStatus,
   FulfillmentStatus,
@@ -29,7 +33,13 @@ import type {
   WithdrawalRequest,
 } from '../types';
 import {BRAND_NAME, STANDARD_FINISHES, STUDIO_IMAGE_PRESETS} from '../data/catalog';
-import {computeSellerBalances, formatCurrency} from '../utils/finance';
+import {
+  computeSellerBalances,
+  formatBankSummary,
+  formatCurrency,
+  hasCompleteBankDetails,
+  slugifyBoutique,
+} from '../utils/finance';
 import {ResilientImage} from './ResilientImage';
 import {PackingSlipModal} from './PackingSlipModal';
 
@@ -88,6 +98,33 @@ interface AdminPortalProps {
   onRejectReseller: (resellerId: string) => void;
   onToggleResellerStatus: (resellerId: string) => void;
   onVerifyResellerDomain: (resellerId: string) => void;
+  onAdminCreateStore: (payload: {
+    ownerName: string;
+    email: string;
+    boutiqueName: string;
+    slug: string;
+    managedByAdmin: boolean;
+    bankDetails: BankDetails;
+    storeTagline?: string;
+    whatsappNumber?: string;
+    customDomain?: string;
+    includeFlagshipCatalog?: boolean;
+  }) => void;
+  onToggleResellerManagedByAdmin: (resellerId: string) => void;
+  onUpdateResellerBankDetails: (resellerId: string, bankDetails: BankDetails) => void;
+  onUpdateResellerStoreName: (resellerId: string, boutiqueName: string, slug: string) => void;
+  onUpdateResellerStoreProfile: (
+    resellerId: string,
+    storeTagline: string,
+    whatsappNumber: string
+  ) => void;
+  onToggleResellerListing: (resellerId: string, productId: string, retailPrice: number) => void;
+  onUpdateResellerListingPrice: (
+    resellerId: string,
+    productId: string,
+    retailPrice: number
+  ) => void;
+  onRequestWithdrawal: (reseller: ResellerAccount, amount: number) => void;
   onPreviewBoutique: (slug: string) => void;
   onSaveSettings: (settings: PlatformSettings) => void;
   onResetDemoData: () => void;
@@ -129,6 +166,14 @@ export function AdminPortal({
   onRejectReseller,
   onToggleResellerStatus,
   onVerifyResellerDomain,
+  onAdminCreateStore,
+  onToggleResellerManagedByAdmin,
+  onUpdateResellerBankDetails,
+  onUpdateResellerStoreName,
+  onUpdateResellerStoreProfile,
+  onToggleResellerListing,
+  onUpdateResellerListingPrice,
+  onRequestWithdrawal,
   onPreviewBoutique,
   onSaveSettings,
   onResetDemoData,
@@ -183,6 +228,40 @@ export function AdminPortal({
     String(settings.damagedReturnWindowHours)
   );
   const [settingsSaved, setSettingsSaved] = useState(false);
+
+  // Admin Create Store Modal
+  const [isCreateStoreOpen, setIsCreateStoreOpen] = useState(false);
+  const [csOwnerName, setCsOwnerName] = useState('');
+  const [csEmail, setCsEmail] = useState('');
+  const [csStoreName, setCsStoreName] = useState('');
+  const [csSlug, setCsSlug] = useState('');
+  const [csSlugEdited, setCsSlugEdited] = useState(false);
+  const [csTagline, setCsTagline] = useState('');
+  const [csWhatsapp, setCsWhatsapp] = useState('');
+  const [csCustomDomain, setCsCustomDomain] = useState('');
+  const [csManagedByAdmin, setCsManagedByAdmin] = useState(true);
+  const [csAddBankLater, setCsAddBankLater] = useState(true);
+  const [csIncludeFlagshipCatalog, setCsIncludeFlagshipCatalog] = useState(true);
+  const [csBankHolder, setCsBankHolder] = useState('');
+  const [csBankName, setCsBankName] = useState('');
+  const [csBankAccount, setCsBankAccount] = useState('');
+  const [csBankIfsc, setCsBankIfsc] = useState('');
+  const [csError, setCsError] = useState('');
+
+  // Admin Store Management Desk Modal
+  const [managingStoreId, setManagingStoreId] = useState<string | null>(null);
+  const [msStoreName, setMsStoreName] = useState('');
+  const [msSlug, setMsSlug] = useState('');
+  const [msTagline, setMsTagline] = useState('');
+  const [msWhatsapp, setMsWhatsapp] = useState('');
+  const [msBankHolder, setMsBankHolder] = useState('');
+  const [msBankName, setMsBankName] = useState('');
+  const [msBankAccount, setMsBankAccount] = useState('');
+  const [msBankIfsc, setMsBankIfsc] = useState('');
+  const [msRetailPriceDrafts, setMsRetailPriceDrafts] = useState<Record<string, string>>({});
+  const [msCatalogSearch, setMsCatalogSearch] = useState('');
+  const [msError, setMsError] = useState('');
+  const [msFeedback, setMsFeedback] = useState('');
 
   const computedNewBasePrice =
     (Number(newRawCost) || 0) +
@@ -426,6 +505,145 @@ export function AdminPortal({
     });
     setSettingsSaved(true);
     window.setTimeout(() => setSettingsSaved(false), 2200);
+  };
+
+  const managedStore = useMemo(
+    () => resellers.find((r) => r.id === managingStoreId) ?? null,
+    [resellers, managingStoreId]
+  );
+
+  const openManageStoreModal = (store: ResellerAccount) => {
+    setManagingStoreId(store.id);
+    setMsStoreName(store.boutiqueName);
+    setMsSlug(store.slug);
+    setMsTagline(store.storeTagline || '');
+    setMsWhatsapp(store.whatsappNumber || '');
+    setMsBankHolder(store.bankDetails.accountHolderName || store.ownerName);
+    setMsBankName(store.bankDetails.bankName);
+    setMsBankAccount(store.bankDetails.accountNumber);
+    setMsBankIfsc(store.bankDetails.routingOrIfsc);
+    setMsRetailPriceDrafts({});
+    setMsCatalogSearch('');
+    setMsError('');
+    setMsFeedback('');
+  };
+
+  const handleSubmitCreateStore = (e: FormEvent) => {
+    e.preventDefault();
+    const owner = csOwnerName.trim();
+    const storeName = csStoreName.trim();
+    const cleanSlug = slugifyBoutique(csSlug || storeName);
+
+    if (!owner || !storeName || cleanSlug.length < 2) {
+      setCsError('Enter an owner name, store name, and valid store link slug (min 2 characters).');
+      return;
+    }
+    if (resellers.some((r) => r.slug.toLowerCase() === cleanSlug.toLowerCase())) {
+      setCsError(`Store link "${cleanSlug}" is already taken. Choose a different slug.`);
+      return;
+    }
+
+    let bankDetails: BankDetails = {
+      accountHolderName: owner,
+      bankName: '',
+      accountNumber: '',
+      routingOrIfsc: '',
+    };
+
+    if (!csAddBankLater) {
+      if (
+        !csBankHolder.trim() ||
+        !csBankName.trim() ||
+        !csBankAccount.trim() ||
+        !csBankIfsc.trim()
+      ) {
+        setCsError('Complete all bank fields or tick "Add bank account later".');
+        return;
+      }
+      bankDetails = {
+        accountHolderName: csBankHolder.trim(),
+        bankName: csBankName.trim(),
+        accountNumber: csBankAccount.trim(),
+        routingOrIfsc: csBankIfsc.trim().toUpperCase(),
+      };
+    }
+
+    onAdminCreateStore({
+      ownerName: owner,
+      email: csEmail.trim() || `${cleanSlug}@${settings.primaryDomain}`,
+      boutiqueName: storeName,
+      slug: cleanSlug,
+      managedByAdmin: csManagedByAdmin,
+      bankDetails,
+      storeTagline: csTagline.trim() || undefined,
+      whatsappNumber: csWhatsapp.trim() || undefined,
+      customDomain: csCustomDomain.trim() || undefined,
+      includeFlagshipCatalog: csIncludeFlagshipCatalog,
+    });
+
+    setCsOwnerName('');
+    setCsEmail('');
+    setCsStoreName('');
+    setCsSlug('');
+    setCsSlugEdited(false);
+    setCsTagline('');
+    setCsWhatsapp('');
+    setCsCustomDomain('');
+    setCsManagedByAdmin(true);
+    setCsAddBankLater(true);
+    setCsIncludeFlagshipCatalog(true);
+    setCsBankHolder('');
+    setCsBankName('');
+    setCsBankAccount('');
+    setCsBankIfsc('');
+    setCsError('');
+    setIsCreateStoreOpen(false);
+  };
+
+  const handleSaveManagedStoreIdentity = (e: FormEvent) => {
+    e.preventDefault();
+    if (!managedStore) return;
+    const cleanName = msStoreName.trim();
+    const cleanSlug = slugifyBoutique(msSlug || cleanName);
+    if (!cleanName || cleanSlug.length < 2) {
+      setMsError('Store name and valid store link slug (min 2 characters) are required.');
+      return;
+    }
+    if (
+      resellers.some(
+        (r) => r.id !== managedStore.id && r.slug.toLowerCase() === cleanSlug.toLowerCase()
+      )
+    ) {
+      setMsError(`Store link "${cleanSlug}" is already assigned to another store.`);
+      return;
+    }
+    setMsError('');
+    onUpdateResellerStoreName(managedStore.id, cleanName, cleanSlug);
+    onUpdateResellerStoreProfile(managedStore.id, msTagline.trim(), msWhatsapp.trim());
+    setMsSlug(cleanSlug);
+    setMsFeedback('Store identity, link, and support profile saved.');
+  };
+
+  const handleSaveManagedStoreBank = (e: FormEvent) => {
+    e.preventDefault();
+    if (!managedStore) return;
+    if (
+      !msBankHolder.trim() ||
+      !msBankName.trim() ||
+      !msBankAccount.trim() ||
+      !msBankIfsc.trim()
+    ) {
+      setMsError('Enter account holder, bank name, account number, and IFSC to save bank details.');
+      return;
+    }
+    setMsError('');
+    onUpdateResellerBankDetails(managedStore.id, {
+      accountHolderName: msBankHolder.trim(),
+      bankName: msBankName.trim(),
+      accountNumber: msBankAccount.trim(),
+      routingOrIfsc: msBankIfsc.trim().toUpperCase(),
+    });
+    setMsFeedback('Bank account saved. Weekly Monday payouts are now unlocked for this store.');
   };
 
   return (
@@ -1610,6 +1828,11 @@ export function AdminPortal({
                   {withdrawals.map((wd) => {
                     const refVal =
                       settlementRefs[wd.id] ?? `MON-UTR-${wd.reference.replace('WD-', '')}`;
+                    const storeMatch = resellers.find((r) => r.id === wd.resellerId);
+                    const effectiveBank = hasCompleteBankDetails(wd.bankDetails)
+                      ? wd.bankDetails
+                      : (storeMatch?.bankDetails ?? wd.bankDetails);
+                    const bankReady = hasCompleteBankDetails(effectiveBank);
                     return (
                       <div
                         key={wd.id}
@@ -1625,32 +1848,50 @@ export function AdminPortal({
                             </span>
                           </div>
 
-                          <div className="bg-[#FFFBF9] border border-[#EFE0D8] p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                            <div>
-                              <span className="text-[#78523B] block">Account Holder</span>
-                              <span className="font-medium text-[#522B14]">
-                                {wd.bankDetails.accountHolderName}
-                              </span>
+                          {bankReady ? (
+                            <div className="bg-[#FFFBF9] border border-[#EFE0D8] p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                              <div>
+                                <span className="text-[#78523B] block">Account Holder</span>
+                                <span className="font-medium text-[#522B14]">
+                                  {effectiveBank.accountHolderName}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-[#78523B] block">Bank Name</span>
+                                <span className="font-medium text-[#522B14]">
+                                  {effectiveBank.bankName}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-[#78523B] block">Account / IBAN</span>
+                                <span className="font-medium text-[#522B14] tabular-nums">
+                                  {effectiveBank.accountNumber}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-[#78523B] block">IFSC / Routing</span>
+                                <span className="font-medium text-[#522B14] uppercase">
+                                  {effectiveBank.routingOrIfsc}
+                                </span>
+                              </div>
                             </div>
-                            <div>
-                              <span className="text-[#78523B] block">Bank Name</span>
-                              <span className="font-medium text-[#522B14]">
-                                {wd.bankDetails.bankName}
+                          ) : (
+                            <div className="bg-[#FFFBEB] border border-[#FDE68A] px-3 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-[#92400E]">
+                              <span>
+                                Bank account pending for {wd.ownerName} — add bank details before
+                                releasing transfer.
                               </span>
+                              {storeMatch && (
+                                <button
+                                  type="button"
+                                  onClick={() => openManageStoreModal(storeMatch)}
+                                  className="font-medium underline text-[#522B14] cursor-pointer"
+                                >
+                                  Add Bank Details
+                                </button>
+                              )}
                             </div>
-                            <div>
-                              <span className="text-[#78523B] block">Account / IBAN</span>
-                              <span className="font-medium text-[#522B14] tabular-nums">
-                                {wd.bankDetails.accountNumber}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="text-[#78523B] block">IFSC / Routing</span>
-                              <span className="font-medium text-[#522B14] uppercase">
-                                {wd.bankDetails.routingOrIfsc}
-                              </span>
-                            </div>
-                          </div>
+                          )}
                         </div>
 
                         <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 shrink-0">
@@ -1677,12 +1918,14 @@ export function AdminPortal({
                                   }))
                                 }
                                 placeholder="Bank UTR / Ref"
-                                className="w-36 min-h-[40px] px-2.5 py-1.5 text-xs bg-[#FFFBF9] border border-[#DFC1B4] text-[#522B14]"
+                                disabled={!bankReady}
+                                className="w-36 min-h-[40px] px-2.5 py-1.5 text-xs bg-[#FFFBF9] border border-[#DFC1B4] text-[#522B14] disabled:opacity-50"
                               />
                               <button
                                 type="button"
+                                disabled={!bankReady}
                                 onClick={() => onSettleWithdrawal(wd.id, refVal.trim())}
-                                className="min-h-[40px] px-4 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer whitespace-nowrap"
+                                className="min-h-[40px] px-4 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                               >
                                 Send & Mark Paid
                               </button>
@@ -1716,15 +1959,34 @@ export function AdminPortal({
                 <tbody className="divide-y divide-[#EFE0D8]">
                   {resellers.map((r) => {
                     const b = computeSellerBalances(r.id, orders, withdrawals);
+                    const bankReady = hasCompleteBankDetails(r.bankDetails);
                     return (
                       <tr key={r.id}>
                         <td className="py-3.5 px-6">
                           <p className="font-medium text-[#522B14]">{r.boutiqueName}</p>
-                          <p className="text-xs text-[#78523B]">{r.ownerName}</p>
+                          <p className="text-xs text-[#78523B]">
+                            {r.ownerName}
+                            {r.managedByAdmin ? ' · Handled by Admin' : ''}
+                          </p>
                         </td>
                         <td className="py-3.5 px-4 text-xs text-[#6E4934]">
-                          {r.bankDetails.bankName} · {r.bankDetails.accountNumber} (
-                          {r.bankDetails.routingOrIfsc})
+                          {bankReady ? (
+                            <span className="tabular-nums">
+                              {r.bankDetails.bankName} · {r.bankDetails.accountNumber} (
+                              {r.bankDetails.routingOrIfsc})
+                            </span>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[#B45309]">Bank account pending</span>
+                              <button
+                                type="button"
+                                onClick={() => openManageStoreModal(r)}
+                                className="text-[#522B14] font-medium underline hover:text-[#8C5A2B] cursor-pointer"
+                              >
+                                Add Bank
+                              </button>
+                            </div>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 text-right tabular-nums text-[#78523B]">
                           {formatCurrency(b.pendingDeliveryEarnings)}
@@ -1907,26 +2169,33 @@ export function AdminPortal({
                           </strong>
                           {seller.customDomain && <> · Own Domain: {seller.customDomain}</>}
                         </p>
-                        <div className="bg-[#FFFBF9] border border-[#EFE0D8] p-3 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                          <div>
-                            <span className="text-[#78523B] block">Account Holder</span>
-                            <span className="font-medium text-[#522B14]">
-                              {seller.bankDetails.accountHolderName}
-                            </span>
+                        {hasCompleteBankDetails(seller.bankDetails) ? (
+                          <div className="bg-[#FFFBF9] border border-[#EFE0D8] p-3 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                            <div>
+                              <span className="text-[#78523B] block">Account Holder</span>
+                              <span className="font-medium text-[#522B14]">
+                                {seller.bankDetails.accountHolderName}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[#78523B] block">Bank & Account</span>
+                              <span className="font-medium text-[#522B14] tabular-nums">
+                                {seller.bankDetails.bankName} · {seller.bankDetails.accountNumber}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[#78523B] block">IFSC Code</span>
+                              <span className="font-medium text-[#522B14] uppercase">
+                                {seller.bankDetails.routingOrIfsc}
+                              </span>
+                            </div>
                           </div>
-                          <div>
-                            <span className="text-[#78523B] block">Bank & Account</span>
-                            <span className="font-medium text-[#522B14] tabular-nums">
-                              {seller.bankDetails.bankName} · {seller.bankDetails.accountNumber}
-                            </span>
+                        ) : (
+                          <div className="bg-[#FFFBEB] border border-[#FDE68A] px-3 py-2 text-xs text-[#92400E]">
+                            Bank account pending (to be added later — payouts held until bank
+                            details are saved)
                           </div>
-                          <div>
-                            <span className="text-[#78523B] block">IFSC Code</span>
-                            <span className="font-medium text-[#522B14] uppercase">
-                              {seller.bankDetails.routingOrIfsc}
-                            </span>
-                          </div>
-                        </div>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -1954,86 +2223,143 @@ export function AdminPortal({
             </div>
 
             <div className="bg-[#FFFBF9] border border-[#E4C8BC] overflow-x-auto">
-              <div className="px-6 py-4 border-b border-[#E4C8BC] bg-[#FDF5F2]">
-                <h2 className="text-sm font-medium text-[#522B14]">
-                  Approved & Managed Reseller Stores ({reviewedResellers.length})
-                </h2>
+              <div className="px-6 py-4 border-b border-[#E4C8BC] bg-[#FDF5F2] flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-medium text-[#522B14]">
+                    Approved & Managed Stores ({reviewedResellers.length})
+                  </h2>
+                  <p className="text-xs text-[#78523B] mt-0.5">
+                    Create partner stores directly, operate Admin-handled storefronts, curate their
+                    catalog prices, or add pending bank accounts later.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCsError('');
+                    setIsCreateStoreOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Create Store</span>
+                </button>
               </div>
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="border-b border-[#E4C8BC] text-xs text-[#78523B]">
                     <th className="py-3 px-6 font-medium">Store Name & Link</th>
-                    <th className="py-3 px-4 font-medium">Custom Domain</th>
+                    <th className="py-3 px-4 font-medium">Management & Domain</th>
                     <th className="py-3 px-4 font-medium">Owner & Bank</th>
                     <th className="py-3 px-4 font-medium text-right">Products</th>
-                    <th className="py-3 px-6 font-medium text-right">Status</th>
+                    <th className="py-3 px-6 font-medium text-right">Actions & Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFE0D8]">
-                  {reviewedResellers.map((r) => (
-                    <tr key={r.id}>
-                      <td className="py-3.5 px-6">
-                        <p className="font-medium text-[#522B14]">{r.boutiqueName}</p>
-                        <button
-                          type="button"
-                          onClick={() => onPreviewBoutique(r.slug)}
-                          className="text-xs text-[#8C5A2B] hover:text-[#522B14] underline cursor-pointer"
-                        >
-                          {settings.primaryDomain}/{r.slug}
-                        </button>
-                      </td>
-                      <td className="py-3.5 px-4 text-xs">
-                        {r.customDomain ? (
-                          <div className="space-y-1">
-                            <p className="font-medium text-[#522B14]">{r.customDomain}</p>
-                            {r.customDomainStatus === 'verified' ? (
-                              <span className="text-[#15803D] font-medium">DNS Verified</span>
+                  {reviewedResellers.map((r) => {
+                    const bankReady = hasCompleteBankDetails(r.bankDetails);
+                    return (
+                      <tr key={r.id}>
+                        <td className="py-3.5 px-6">
+                          <div className="flex items-center gap-3">
+                            {r.emblemUrl && (
+                              <img
+                                src={r.emblemUrl}
+                                alt={`${r.boutiqueName} emblem`}
+                                className="w-9 h-9 rounded-full object-cover border border-[#DFC1B4] shrink-0"
+                              />
+                            )}
+                            <div>
+                              <p className="font-medium text-[#522B14]">{r.boutiqueName}</p>
+                              <button
+                                type="button"
+                                onClick={() => onPreviewBoutique(r.slug)}
+                                className="text-xs text-[#8C5A2B] hover:text-[#522B14] underline cursor-pointer"
+                              >
+                                {settings.primaryDomain}/{r.slug}
+                              </button>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-xs space-y-1">
+                          <p className="font-medium text-[#522B14]">
+                            {r.managedByAdmin ? 'Handled by Admin' : 'Partner Self-Managed'}
+                          </p>
+                          {r.customDomain ? (
+                            <div className="space-y-0.5">
+                              <p className="text-[#6E4934]">{r.customDomain}</p>
+                              {r.customDomainStatus === 'verified' ? (
+                                <span className="text-[#15803D] font-medium">DNS Verified</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onVerifyResellerDomain(r.id)}
+                                  className="text-[#B45309] underline hover:text-[#522B14] cursor-pointer"
+                                >
+                                  Pending DNS (Verify)
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-[#78523B] block">Official storefront link</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs">
+                          <p className="text-[#522B14] font-medium">Owner: {r.ownerName}</p>
+                          {bankReady ? (
+                            <p className="text-[#78523B] tabular-nums">
+                              {r.bankDetails.bankName} · {r.bankDetails.accountNumber}
+                            </p>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                              <span className="text-[#B45309]">Bank account pending</span>
+                              <button
+                                type="button"
+                                onClick={() => openManageStoreModal(r)}
+                                className="text-[#522B14] font-medium underline hover:text-[#8C5A2B] cursor-pointer"
+                              >
+                                Add Bank
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right tabular-nums text-[#522B14]">
+                          {r.listings.length}
+                        </td>
+                        <td className="py-3.5 px-6 text-right">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-3">
+                            <button
+                              type="button"
+                              onClick={() => openManageStoreModal(r)}
+                              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 text-xs font-medium bg-[#F6E2DA] border border-[#DFC1B4] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Manage Store</span>
+                            </button>
+                            {r.status === 'rejected' ? (
+                              <button
+                                type="button"
+                                onClick={() => onApproveReseller(r.id)}
+                                className="text-xs font-medium text-[#7A231E] underline cursor-pointer"
+                              >
+                                Declined (Approve)
+                              </button>
                             ) : (
                               <button
                                 type="button"
-                                onClick={() => onVerifyResellerDomain(r.id)}
-                                className="text-[#B45309] underline hover:text-[#522B14] cursor-pointer"
+                                onClick={() => onToggleResellerStatus(r.id)}
+                                className={`text-xs font-medium underline cursor-pointer ${
+                                  r.status === 'active' ? 'text-[#15803D]' : 'text-[#B45309]'
+                                }`}
                               >
-                                Pending DNS (Verify)
+                                {r.status === 'active' ? 'Active (Pause)' : 'Paused (Activate)'}
                               </button>
                             )}
                           </div>
-                        ) : (
-                          <span className="text-[#78523B]">Free path link</span>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-xs">
-                        <p className="text-[#522B14] font-medium">{r.ownerName}</p>
-                        <p className="text-[#78523B]">
-                          {r.bankDetails.bankName} · {r.bankDetails.accountNumber}
-                        </p>
-                      </td>
-                      <td className="py-3.5 px-4 text-right tabular-nums text-[#522B14]">
-                        {r.listings.length}
-                      </td>
-                      <td className="py-3.5 px-6 text-right">
-                        {r.status === 'rejected' ? (
-                          <button
-                            type="button"
-                            onClick={() => onApproveReseller(r.id)}
-                            className="text-xs font-medium text-[#7A231E] underline cursor-pointer"
-                          >
-                            Declined (Approve)
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onToggleResellerStatus(r.id)}
-                            className={`text-xs font-medium underline cursor-pointer ${
-                              r.status === 'active' ? 'text-[#15803D]' : 'text-[#B45309]'
-                            }`}
-                          >
-                            {r.status === 'active' ? 'Active (Pause)' : 'Paused (Activate)'}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2419,6 +2745,681 @@ export function AdminPortal({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* CREATE STORE MODAL (ADMIN-CREATED / ADMIN-HANDLED STORES) */}
+      {isCreateStoreOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-create-store-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#3C1E0E]/45 backdrop-blur-sm p-4 overflow-y-auto"
+          onClick={() => setIsCreateStoreOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl bg-[#FFFBF9] border border-[#DFC1B4] p-6 sm:p-8 shadow-2xl my-auto"
+          >
+            <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#E4C8BC]">
+              <div>
+                <p className="font-display italic text-sm text-[#8C5A2B]">
+                  {BRAND_NAME} Store Provisioning
+                </p>
+                <h2
+                  id="admin-create-store-title"
+                  className="font-display text-2xl font-medium text-[#522B14]"
+                >
+                  Create Live Store
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCreateStoreOpen(false)}
+                aria-label="Close modal"
+                className="w-9 h-9 flex items-center justify-center border border-[#DFC1B4] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitCreateStore} className="mt-5 space-y-4">
+              {csError && (
+                <div className="p-3 text-xs text-[#7A231E] bg-[#FDECEA] border border-[#E5A9A4]">
+                  {csError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="cs-store" className="block text-xs text-[#78523B] mb-1">
+                    Store Name *
+                  </label>
+                  <input
+                    id="cs-store"
+                    type="text"
+                    required
+                    value={csStoreName}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCsStoreName(val);
+                      if (!csSlugEdited) {
+                        setCsSlug(slugifyBoutique(val));
+                      }
+                    }}
+                    placeholder="e.g. Catu's Jewellery"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="cs-owner" className="block text-xs text-[#78523B] mb-1">
+                    Store Owner Name *
+                  </label>
+                  <input
+                    id="cs-owner"
+                    type="text"
+                    required
+                    value={csOwnerName}
+                    onChange={(e) => setCsOwnerName(e.target.value)}
+                    placeholder="e.g. Catherine"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="cs-slug" className="block text-xs text-[#78523B] mb-1">
+                    Storefront Link ({settings.primaryDomain}/…)
+                  </label>
+                  <input
+                    id="cs-slug"
+                    type="text"
+                    required
+                    value={csSlug}
+                    onChange={(e) => {
+                      setCsSlugEdited(true);
+                      setCsSlug(slugifyBoutique(e.target.value));
+                    }}
+                    placeholder="catus-jewellery"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="cs-email" className="block text-xs text-[#78523B] mb-1">
+                    Owner Contact Email (Optional)
+                  </label>
+                  <input
+                    id="cs-email"
+                    type="email"
+                    value={csEmail}
+                    onChange={(e) => setCsEmail(e.target.value)}
+                    placeholder="owner@store.in"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="cs-tagline" className="block text-xs text-[#78523B] mb-1">
+                    Store Tagline (Optional)
+                  </label>
+                  <input
+                    id="cs-tagline"
+                    type="text"
+                    value={csTagline}
+                    onChange={(e) => setCsTagline(e.target.value)}
+                    placeholder="Curated 18K gold-vermeil jewellery"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="cs-whatsapp" className="block text-xs text-[#78523B] mb-1">
+                    WhatsApp Support Number (Optional)
+                  </label>
+                  <input
+                    id="cs-whatsapp"
+                    type="text"
+                    value={csWhatsapp}
+                    onChange={(e) => setCsWhatsapp(e.target.value)}
+                    placeholder="+91 98XXXXXXXX"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="cs-domain" className="block text-xs text-[#78523B] mb-1">
+                  Custom Domain (Optional)
+                </label>
+                <input
+                  id="cs-domain"
+                  type="text"
+                  value={csCustomDomain}
+                  onChange={(e) => setCsCustomDomain(e.target.value)}
+                  placeholder="shop.brandname.in"
+                  className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                />
+              </div>
+
+              <div className="bg-[#FDF5F2] border border-[#EFE0D8] p-4 space-y-2.5 text-xs text-[#522B14]">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={csManagedByAdmin}
+                    onChange={(e) => setCsManagedByAdmin(e.target.checked)}
+                    className="mt-0.5 accent-[#5A3118]"
+                  />
+                  <span>
+                    <strong>Handled by Admin:</strong> Luxuraa Admin curates products, sets selling
+                    prices, manages store details, and oversees payouts on the owner&apos;s behalf.
+                  </span>
+                </label>
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={csIncludeFlagshipCatalog}
+                    onChange={(e) => setCsIncludeFlagshipCatalog(e.target.checked)}
+                    className="mt-0.5 accent-[#5A3118]"
+                  />
+                  <span>
+                    Pre-list all approved Luxuraa jewellery pieces at standard flagship retail
+                    prices immediately.
+                  </span>
+                </label>
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={csAddBankLater}
+                    onChange={(e) => setCsAddBankLater(e.target.checked)}
+                    className="mt-0.5 accent-[#5A3118]"
+                  />
+                  <span>
+                    <strong>Bank account will add later:</strong> Launch the store right away and
+                    add payout bank details later before releasing Monday transfers.
+                  </span>
+                </label>
+              </div>
+
+              {!csAddBankLater && (
+                <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="cs-bank-holder" className="block text-xs text-[#78523B] mb-1">
+                      Account Holder Name *
+                    </label>
+                    <input
+                      id="cs-bank-holder"
+                      type="text"
+                      value={csBankHolder}
+                      onChange={(e) => setCsBankHolder(e.target.value)}
+                      placeholder={csOwnerName || 'Account holder'}
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="cs-bank-name" className="block text-xs text-[#78523B] mb-1">
+                      Bank Name *
+                    </label>
+                    <input
+                      id="cs-bank-name"
+                      type="text"
+                      value={csBankName}
+                      onChange={(e) => setCsBankName(e.target.value)}
+                      placeholder="HDFC Bank"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="cs-bank-acc" className="block text-xs text-[#78523B] mb-1">
+                      Account Number *
+                    </label>
+                    <input
+                      id="cs-bank-acc"
+                      type="text"
+                      value={csBankAccount}
+                      onChange={(e) => setCsBankAccount(e.target.value)}
+                      placeholder="004190812345"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="cs-bank-ifsc" className="block text-xs text-[#78523B] mb-1">
+                      IFSC / Routing Code *
+                    </label>
+                    <input
+                      id="cs-bank-ifsc"
+                      type="text"
+                      value={csBankIfsc}
+                      onChange={(e) => setCsBankIfsc(e.target.value.toUpperCase())}
+                      placeholder="HDFC0000412"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] uppercase"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsCreateStoreOpen(false)}
+                  className="min-h-[42px] px-5 py-2 text-xs text-[#78523B] hover:text-[#522B14] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[42px] px-6 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer"
+                >
+                  Create & Launch Store
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ADMIN STORE MANAGEMENT DESK MODAL (OPERATE STORE, BANK ACCOUNT & CATALOG) */}
+      {managedStore && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="manage-store-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#3C1E0E]/45 backdrop-blur-sm p-4 overflow-y-auto"
+          onClick={() => setManagingStoreId(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl bg-[#FFFBF9] border border-[#DFC1B4] p-6 sm:p-8 shadow-2xl my-auto max-h-[92vh] overflow-y-auto space-y-6"
+          >
+            {/* Header */}
+            <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[#E4C8BC]">
+              <div className="flex items-center gap-3.5">
+                {managedStore.emblemUrl ? (
+                  <img
+                    src={managedStore.emblemUrl}
+                    alt={`${managedStore.boutiqueName} emblem`}
+                    className="w-12 h-12 rounded-full object-cover border border-[#DFC1B4]"
+                  />
+                ) : (
+                  <div className="w-12 h-12 bg-[#F6E2DA] border border-[#DFC1B4] flex items-center justify-center text-[#8C5A2B]">
+                    <Store className="w-5 h-5" />
+                  </div>
+                )}
+                <div>
+                  <p className="font-display italic text-sm text-[#8C5A2B]">
+                    Admin Store Management Desk · Owner: {managedStore.ownerName}
+                  </p>
+                  <h2
+                    id="manage-store-title"
+                    className="font-display text-2xl font-medium text-[#522B14]"
+                  >
+                    {managedStore.boutiqueName}
+                  </h2>
+                  <p className="text-xs text-[#78523B]">
+                    {settings.primaryDomain}/{managedStore.slug} ·{' '}
+                    {managedStore.managedByAdmin ? 'Handled by Admin' : 'Partner Self-Managed'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManagingStoreId(null);
+                    onPreviewBoutique(managedStore.slug);
+                  }}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open Storefront</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleResellerManagedByAdmin(managedStore.id)}
+                  className="min-h-[38px] px-3.5 py-1.5 text-xs font-medium border border-[#DFC1B4] bg-[#FDF5F2] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer"
+                >
+                  {managedStore.managedByAdmin
+                    ? 'Switch to Partner-Managed'
+                    : 'Mark Handled by Admin'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManagingStoreId(null)}
+                  aria-label="Close modal"
+                  className="w-9 h-9 flex items-center justify-center border border-[#DFC1B4] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {msError && (
+              <div className="p-3 text-xs text-[#7A231E] bg-[#FDECEA] border border-[#E5A9A4]">
+                {msError}
+              </div>
+            )}
+            {msFeedback && (
+              <div className="p-3 text-xs text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0]">
+                {msFeedback}
+              </div>
+            )}
+
+            {/* Earnings & Payout Summary */}
+            {(() => {
+              const bal = computeSellerBalances(managedStore.id, orders, withdrawals);
+              const bankComplete = hasCompleteBankDetails(managedStore.bankDetails);
+              return (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-[#FDF5F2] border border-[#EFE0D8] p-4">
+                  <div>
+                    <p className="text-xs text-[#78523B]">Available Commission</p>
+                    <p className="mt-1 font-display text-2xl font-medium text-[#15803D] tabular-nums">
+                      {formatCurrency(bal.availableToWithdraw)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-[#78523B]">Pending Delivery / Paid</p>
+                    <p className="mt-1 font-display text-xl font-medium text-[#522B14] tabular-nums">
+                      {formatCurrency(bal.pendingDeliveryEarnings)} · Paid{' '}
+                      {formatCurrency(bal.totalPaidOut)}
+                    </p>
+                  </div>
+                  <div className="flex flex-col justify-between items-start sm:items-end">
+                    <span className="text-xs text-[#78523B]">
+                      {formatBankSummary(managedStore.bankDetails)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!bankComplete || bal.availableToWithdraw <= 0}
+                      onClick={() => {
+                        onRequestWithdrawal(managedStore, bal.availableToWithdraw);
+                        setMsFeedback(
+                          `Queued payout of ${formatCurrency(bal.availableToWithdraw)} for ${settings.weeklyPayoutDay}.`
+                        );
+                      }}
+                      className="mt-2 min-h-[36px] px-3.5 py-1.5 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      Queue Monday Payout
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Store Identity Form */}
+              <form
+                onSubmit={handleSaveManagedStoreIdentity}
+                className="border border-[#E4C8BC] bg-[#FDF5F2] p-5 space-y-3.5"
+              >
+                <h3 className="text-sm font-medium text-[#522B14]">Store Name, Link & Profile</h3>
+                <div>
+                  <label htmlFor="ms-name" className="block text-xs text-[#78523B] mb-1">
+                    Store Name
+                  </label>
+                  <input
+                    id="ms-name"
+                    type="text"
+                    required
+                    value={msStoreName}
+                    onChange={(e) => setMsStoreName(e.target.value)}
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ms-slug" className="block text-xs text-[#78523B] mb-1">
+                    Store Link Slug ({settings.primaryDomain}/…)
+                  </label>
+                  <input
+                    id="ms-slug"
+                    type="text"
+                    required
+                    value={msSlug}
+                    onChange={(e) => setMsSlug(slugifyBoutique(e.target.value))}
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ms-tagline" className="block text-xs text-[#78523B] mb-1">
+                    Storefront Tagline
+                  </label>
+                  <input
+                    id="ms-tagline"
+                    type="text"
+                    value={msTagline}
+                    onChange={(e) => setMsTagline(e.target.value)}
+                    placeholder="Curated 18K gold-vermeil jewellery"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ms-whatsapp" className="block text-xs text-[#78523B] mb-1">
+                    WhatsApp Support Number
+                  </label>
+                  <input
+                    id="ms-whatsapp"
+                    type="text"
+                    value={msWhatsapp}
+                    onChange={(e) => setMsWhatsapp(e.target.value)}
+                    placeholder="+91 98XXXXXXXX"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="min-h-[38px] px-4 py-1.5 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer"
+                >
+                  Save Store Profile
+                </button>
+              </form>
+
+              {/* Bank Account Desk ("Add Later") */}
+              <form
+                onSubmit={handleSaveManagedStoreBank}
+                className="border border-[#E4C8BC] bg-[#FDF5F2] p-5 space-y-3.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-medium text-[#522B14]">
+                    Owner Bank Account (Payouts)
+                  </h3>
+                  <span
+                    className={`text-xs font-medium ${
+                      hasCompleteBankDetails(managedStore.bankDetails)
+                        ? 'text-[#15803D]'
+                        : 'text-[#B45309]'
+                    }`}
+                  >
+                    {hasCompleteBankDetails(managedStore.bankDetails)
+                      ? 'Verified for Payouts'
+                      : 'Pending — Add Later'}
+                  </span>
+                </div>
+                <div>
+                  <label htmlFor="ms-bank-holder" className="block text-xs text-[#78523B] mb-1">
+                    Account Holder Name
+                  </label>
+                  <input
+                    id="ms-bank-holder"
+                    type="text"
+                    value={msBankHolder}
+                    onChange={(e) => setMsBankHolder(e.target.value)}
+                    placeholder={managedStore.ownerName}
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ms-bank-name" className="block text-xs text-[#78523B] mb-1">
+                    Bank Name
+                  </label>
+                  <input
+                    id="ms-bank-name"
+                    type="text"
+                    value={msBankName}
+                    onChange={(e) => setMsBankName(e.target.value)}
+                    placeholder="e.g. HDFC Bank / ICICI Bank"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="ms-bank-acc" className="block text-xs text-[#78523B] mb-1">
+                      Account Number
+                    </label>
+                    <input
+                      id="ms-bank-acc"
+                      type="text"
+                      value={msBankAccount}
+                      onChange={(e) => setMsBankAccount(e.target.value)}
+                      placeholder="Account number"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="ms-bank-ifsc" className="block text-xs text-[#78523B] mb-1">
+                      IFSC Code
+                    </label>
+                    <input
+                      id="ms-bank-ifsc"
+                      type="text"
+                      value={msBankIfsc}
+                      onChange={(e) => setMsBankIfsc(e.target.value.toUpperCase())}
+                      placeholder="HDFC0000412"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] uppercase"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  className="min-h-[38px] px-4 py-1.5 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer"
+                >
+                  Save Bank Details
+                </button>
+              </form>
+            </div>
+
+            {/* Store Catalog Curation & Pricing */}
+            <div className="border border-[#E4C8BC] bg-[#FDF5F2] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-medium text-[#522B14]">
+                    Curated Jewellery & Selling Prices ({managedStore.listings.length} listed)
+                  </h3>
+                  <p className="text-xs text-[#78523B]">
+                    Toggle pieces shown in {managedStore.boutiqueName} and adjust retail selling
+                    prices above the Luxuraa base price.
+                  </p>
+                </div>
+                <input
+                  type="search"
+                  value={msCatalogSearch}
+                  onChange={(e) => setMsCatalogSearch(e.target.value)}
+                  placeholder="Filter pieces..."
+                  className="w-52 min-h-[36px] px-3 py-1.5 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
+                />
+              </div>
+
+              <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                {approvedCatalogProducts
+                  .filter((p) => {
+                    const q = msCatalogSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      p.name.toLowerCase().includes(q) ||
+                      p.sku.toLowerCase().includes(q) ||
+                      p.category.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((piece) => {
+                    const listing = managedStore.listings.find((l) => l.productId === piece.id);
+                    const draftVal =
+                      msRetailPriceDrafts[piece.id] ??
+                      String(listing ? listing.retailPrice : piece.price);
+                    const numPrice = Math.max(
+                      piece.resellerBasePrice,
+                      Number(draftVal) || piece.resellerBasePrice
+                    );
+                    const storeMargin = numPrice - piece.resellerBasePrice;
+
+                    return (
+                      <div
+                        key={piece.id}
+                        className="bg-[#FFFBF9] border border-[#EFE0D8] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <ResilientImage
+                            src={piece.image}
+                            alt={piece.name}
+                            className="w-11 h-11 object-cover border border-[#EFE0D8] shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-medium text-[#522B14] truncate">{piece.name}</p>
+                            <p className="text-[#78523B] tabular-nums">
+                              {piece.sku} · Base {formatCurrency(piece.resellerBasePrice)} · Margin{' '}
+                              <span className="text-[#15803D] font-medium">
+                                +{formatCurrency(storeMargin)}
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <label className="sr-only" htmlFor={`ms-price-${piece.id}`}>
+                            Retail price for {piece.name}
+                          </label>
+                          <input
+                            id={`ms-price-${piece.id}`}
+                            type="number"
+                            min={piece.resellerBasePrice}
+                            value={draftVal}
+                            onChange={(e) =>
+                              setMsRetailPriceDrafts((prev) => ({
+                                ...prev,
+                                [piece.id]: e.target.value,
+                              }))
+                            }
+                            className="w-24 min-h-[34px] px-2 py-1 text-xs bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
+                          />
+                          {listing && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onUpdateResellerListingPrice(
+                                  managedStore.id,
+                                  piece.id,
+                                  Math.max(piece.resellerBasePrice, Number(draftVal) || piece.price)
+                                );
+                                setMsFeedback(`Updated selling price for ${piece.name}.`);
+                              }}
+                              className="min-h-[34px] px-2.5 py-1 text-xs border border-[#DFC1B4] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer"
+                            >
+                              Update Price
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onToggleResellerListing(
+                                managedStore.id,
+                                piece.id,
+                                Math.max(piece.resellerBasePrice, Number(draftVal) || piece.price)
+                              )
+                            }
+                            className={`min-h-[34px] px-3 py-1 text-xs font-medium cursor-pointer ${
+                              listing
+                                ? 'bg-[#F0FDF4] border border-[#BBF7D0] text-[#15803D]'
+                                : 'bg-[#5A3118] text-[#FFFBF9]'
+                            }`}
+                          >
+                            {listing ? 'Listed (Remove)' : 'Add to Store'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
           </div>
         </div>
       )}

@@ -1,12 +1,75 @@
-import {Router, type Response} from 'express';
+import {Router, type Request, type Response} from 'express';
 import {
   bootstrapAdminResult,
+  exchangeGoogleCodeResult,
   getAuthMeResult,
+  getGoogleOAuthStatusResult,
+  getGoogleOAuthUrlResult,
+  localLoginResult,
+  localSignUpResult,
+  logoutResult,
   registerIntentResult,
+  updatePasswordResult,
+  updateProfileResult,
 } from '../lib/authService.ts';
 import {requireAuth, type AuthRequest} from '../middleware/auth.ts';
 
 export const authRouter = Router();
+
+/**
+ * POST /api/auth/signup
+ * Creates a new user account with scrypt password hashing when Supabase client auth
+ * is not yet configured in environment variables.
+ */
+authRouter.post('/signup', async (req: Request, res: Response) => {
+  const result = await localSignUpResult(req.body);
+  res.status(result.status).json(result.body);
+});
+
+/**
+ * POST /api/auth/login
+ * Verifies user credentials against scrypt hashes and returns an HMAC-signed Bearer token.
+ */
+authRouter.post('/login', async (req: Request, res: Response) => {
+  const result = await localLoginResult(req.body);
+  res.status(result.status).json(result.body);
+});
+
+/**
+ * GET /api/auth/google/status
+ * Reports whether Google OAuth or Supabase Auth is configured on the server.
+ */
+authRouter.get('/google/status', (_req: Request, res: Response) => {
+  const result = getGoogleOAuthStatusResult();
+  res.status(result.status).json(result.body);
+});
+
+/**
+ * GET /api/auth/google/url
+ * Returns Google's authorization URL with a signed state token for popup OAuth.
+ */
+authRouter.get('/google/url', (req: Request, res: Response) => {
+  const result = getGoogleOAuthUrlResult(req.query.track);
+  res.status(result.status).json(result.body);
+});
+
+/**
+ * POST /api/auth/google/exchange
+ * Exchanges a single-use server OAuth code for a signed Bearer token.
+ */
+authRouter.post('/google/exchange', (req: Request, res: Response) => {
+  const result = exchangeGoogleCodeResult(req.body);
+  res.status(result.status).json(result.body);
+});
+
+/**
+ * POST /api/auth/logout
+ * Revokes the active session token.
+ */
+authRouter.post('/logout', requireAuth, (req: AuthRequest, res: Response) => {
+  const result = logoutResult(req.authUser!);
+  res.status(result.status).json(result.body);
+});
 
 /**
  * GET /api/auth/me
@@ -14,6 +77,24 @@ export const authRouter = Router();
  */
 authRouter.get('/me', requireAuth, async (req: AuthRequest, res: Response) => {
   const result = await getAuthMeResult(req.authUser!);
+  res.status(result.status).json(result.body);
+});
+
+/**
+ * PUT /api/auth/profile
+ * Updates authenticated user's full name and phone number.
+ */
+authRouter.put('/profile', requireAuth, async (req: AuthRequest, res: Response) => {
+  const result = await updateProfileResult(req.authUser!, req.body);
+  res.status(result.status).json(result.body);
+});
+
+/**
+ * POST /api/auth/password
+ * Updates authenticated user's password after verifying their current password.
+ */
+authRouter.post('/password', requireAuth, async (req: AuthRequest, res: Response) => {
+  const result = await updatePasswordResult(req.authUser!, req.body);
   res.status(result.status).json(result.body);
 });
 

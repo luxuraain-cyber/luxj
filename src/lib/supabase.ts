@@ -1,6 +1,7 @@
 import {createClient, type SupabaseClient} from '@supabase/supabase-js';
 
 export const SUPABASE_PROJECT_REF = 'exfclupjmrabqygkbllw';
+export const SUPER_ADMIN_EMAIL = 'luxuraain@gmail.com';
 
 export type DatabaseRole =
   | 'customer'
@@ -9,7 +10,7 @@ export type DatabaseRole =
   | 'admin'
   | 'fulfilment_staff';
 
-export type AccountTrack = 'customer' | 'reseller' | 'supplier';
+export type AccountTrack = 'reseller' | 'supplier';
 
 export type ApprovalState = 'none' | 'pending' | 'approved' | 'paused' | 'rejected';
 

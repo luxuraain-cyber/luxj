@@ -1,8 +1,8 @@
 import {useEffect, useState, type FormEvent} from 'react';
-import {CheckCircle2, KeyRound, Lock, ShieldCheck, User, X} from 'lucide-react';
+import {CheckCircle2, Eye, EyeOff, KeyRound, ShieldCheck, User, X} from 'lucide-react';
 import {BRAND_NAME} from '../data/catalog';
 import {useAuth} from '../context/AuthContext';
-import {SUPABASE_PROJECT_REF, type AccountTrack} from '../lib/supabase';
+import {SUPER_ADMIN_EMAIL, type AccountTrack} from '../lib/supabase';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -14,19 +14,14 @@ type ModalMode = 'signin' | 'signup' | 'reset' | 'update-password' | 'account';
 
 const TRACK_OPTIONS: {value: AccountTrack; label: string; helper: string}[] = [
   {
-    value: 'customer',
-    label: 'Customer',
-    helper: 'Shop approved Luxuraa pieces and track orders.',
-  },
-  {
     value: 'reseller',
     label: 'Reseller Store',
-    helper: 'Apply to open your own Luxuraa storefront (admin approval required).',
+    helper: 'Open your own Luxuraa reseller storefront with weekly Monday payouts.',
   },
   {
     value: 'supplier',
-    label: 'Manufacturer / Wholesaler',
-    helper: 'Apply to supply jewellery centrally through Luxuraa (admin verification required).',
+    label: 'Wholesaler / Manufacturer',
+    helper: 'Supply jewellery centrally through Luxuraa with admin-verified settlements.',
   },
 ];
 
@@ -43,6 +38,7 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
     isAdmin,
     signIn,
     signUp,
+    signInWithGoogle,
     signOut,
     requestPasswordReset,
     updatePassword,
@@ -54,16 +50,23 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
   const [mode, setMode] = useState<ModalMode>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
-  const [requestedTrack, setRequestedTrack] = useState<AccountTrack>('customer');
+  const [requestedTrack, setRequestedTrack] = useState<AccountTrack>('reseller');
+  const [showChangePassword, setShowChangePassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{type: 'error' | 'success'; text: string} | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setFeedback(null);
+    setShowPassword(false);
+    setShowChangePassword(false);
+    setCurrentPassword('');
+    setConfirmPassword('');
     if (isPasswordRecovery) {
       setMode('update-password');
     } else if (user) {
@@ -72,17 +75,21 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
       setPhone(profile?.phone ?? '');
     } else {
       setMode(initialMode);
+      setPassword('');
     }
   }, [initialMode, isOpen, isPasswordRecovery, profile, user]);
 
   useEffect(() => {
     if (!isOpen) return;
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') {
+        clearPasswordRecovery();
+        onClose();
+      }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, onClose]);
+  }, [clearPasswordRecovery, isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -101,8 +108,26 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
     }
   };
 
+  const handleGoogleAuth = async () => {
+    setSubmitting(true);
+    setFeedback(null);
+    const result = await signInWithGoogle(requestedTrack);
+    setSubmitting(false);
+    setFeedback({
+      type: result.ok ? 'success' : 'error',
+      text: result.message,
+    });
+    if (result.ok) {
+      window.setTimeout(() => onClose(), 600);
+    }
+  };
+
   const handleSignUp = async (event: FormEvent) => {
     event.preventDefault();
+    if (password !== confirmPassword) {
+      setFeedback({type: 'error', text: 'Passwords do not match.'});
+      return;
+    }
     setSubmitting(true);
     setFeedback(null);
     const result = await signUp({
@@ -119,7 +144,8 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
     });
     if (result.ok && !result.requiresEmailConfirmation) {
       setPassword('');
-      window.setTimeout(() => onClose(), 800);
+      setConfirmPassword('');
+      window.setTimeout(() => onClose(), 700);
     }
   };
 
@@ -143,15 +169,17 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
     }
     setSubmitting(true);
     setFeedback(null);
-    const result = await updatePassword(password);
+    const result = await updatePassword(password, currentPassword);
     setSubmitting(false);
     setFeedback({
       type: result.ok ? 'success' : 'error',
       text: result.message,
     });
     if (result.ok) {
+      setCurrentPassword('');
       setPassword('');
       setConfirmPassword('');
+      setShowChangePassword(false);
       setMode('account');
     }
   };
@@ -183,6 +211,8 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
     setSubmitting(true);
     await signOut();
     setSubmitting(false);
+    setPassword('');
+    setConfirmPassword('');
     setMode('signin');
     setFeedback({type: 'success', text: 'Signed out safely.'});
   };
@@ -204,22 +234,22 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
         {/* Header */}
         <div className="px-6 py-5 bg-[#FDF5F2] border-b border-[#E6C9BD] flex items-center justify-between gap-4">
           <div>
-            <p className="font-display italic text-xs text-[#8C5A2B]">{BRAND_NAME} Account</p>
+            <p className="font-display italic text-xs text-[#8C5A2B]">
+              {BRAND_NAME} Partner & Admin Access
+            </p>
             <h2
               id="luxuraa-auth-title"
               className="font-display text-2xl font-medium text-[#522B14] leading-tight"
             >
-              {!isSupabaseConfigured
-                ? 'Connect Supabase Auth'
-                : mode === 'account'
-                  ? 'Your Luxuraa Profile'
-                  : mode === 'signup'
-                    ? 'Create Account'
-                    : mode === 'reset'
-                      ? 'Reset Password'
-                      : mode === 'update-password'
-                        ? 'Set New Password'
-                        : 'Sign In'}
+              {mode === 'account'
+                ? 'Your Partner Profile'
+                : mode === 'signup'
+                  ? 'Partner & Admin Sign Up'
+                  : mode === 'reset'
+                    ? 'Reset Password'
+                    : mode === 'update-password'
+                      ? 'Set New Password'
+                      : 'Partner & Admin Sign In'}
             </h2>
           </div>
           <button
@@ -235,436 +265,672 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
           </button>
         </div>
 
-        <div className="p-6 max-h-[80vh] overflow-y-auto">
-          {!isSupabaseConfigured ? (
-            <div className="space-y-4 text-sm text-[#6E4934]">
-              <div className="p-4 bg-[#FDF5F2] border border-[#E4C8BC] space-y-2">
-                <p className="font-medium text-[#522B14] flex items-center gap-2">
-                  <Lock className="w-4 h-4 text-[#8C5A2B]" aria-hidden="true" />
-                  Supabase Credentials Needed
-                </p>
-                <p className="text-xs leading-relaxed">
-                  Luxuraa authentication is wired to Supabase project{' '}
-                  <code className="px-1.5 py-0.5 bg-[#F6E2DA] text-[#522B14] font-mono">
-                    {SUPABASE_PROJECT_REF}
-                  </code>
-                  , but <code className="font-mono">VITE_SUPABASE_URL</code> and{' '}
-                  <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> are not set in the
-                  environment yet.
-                </p>
-              </div>
-              <ol className="list-decimal list-inside space-y-1.5 text-xs leading-relaxed">
-                <li>
-                  Add <code className="font-mono">VITE_SUPABASE_URL</code> and{' '}
-                  <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> in your environment
-                  settings.
-                </li>
-                <li>
-                  Configure your server-side Supabase admin credentials and initial owner email on
-                  the backend.
-                </li>
-                <li>Run the Phase 1 SQL migrations in Supabase SQL Editor.</li>
-              </ol>
-              <p className="text-xs text-[#8C5A2B]">
-                Until configured, the existing storefront and portals continue working in local
-                preview mode.
-              </p>
+        <div className="p-6 max-h-[82vh] overflow-y-auto">
+          {feedback && (
+            <div
+              role="status"
+              className={`mb-4 p-3.5 text-xs border leading-relaxed ${
+                feedback.type === 'error'
+                  ? 'bg-[#FFF3F0] border-[#D98E7C] text-[#7D2618]'
+                  : 'bg-[#F5F9F3] border-[#A7C4A0] text-[#284B26]'
+              }`}
+            >
+              {feedback.text}
             </div>
-          ) : (
+          )}
+
+          {schemaNotice && (
+            <div className="mb-4 p-3.5 text-xs bg-[#FDF5F2] border border-[#DFC1B4] text-[#6E4934]">
+              {schemaNotice}
+            </div>
+          )}
+
+          {/* Mode switcher for unauthenticated users */}
+          {!user && mode !== 'update-password' && (
             <>
-              {feedback && (
-                <div
-                  role="status"
-                  className={`mb-4 p-3.5 text-xs border leading-relaxed ${
-                    feedback.type === 'error'
-                      ? 'bg-[#FFF3F0] border-[#D98E7C] text-[#7D2618]'
-                      : 'bg-[#F5F9F3] border-[#A7C4A0] text-[#284B26]'
+              <p className="mb-4 px-3.5 py-2.5 text-xs bg-[#FDF5F2] border border-[#E4C8BC] text-[#6E4934] leading-relaxed">
+                Customers shop and buy directly on the storefront with no account required. Login is
+                only for Resellers, Wholesalers / Manufacturers, and Super Admin (
+                <span className="font-medium text-[#522B14]">{SUPER_ADMIN_EMAIL}</span>).
+              </p>
+              <div className="grid grid-cols-2 border border-[#E4C8BC] mb-5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('signin');
+                    setFeedback(null);
+                    setShowPassword(false);
+                  }}
+                  className={`py-2.5 font-medium transition-colors cursor-pointer ${
+                    mode === 'signin'
+                      ? 'bg-[#5A3118] text-[#FFFBF9]'
+                      : 'bg-[#FDF5F2] text-[#78523B] hover:text-[#522B14]'
                   }`}
                 >
-                  {feedback.text}
-                </div>
-              )}
+                  Partner Login
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('signup');
+                    setFeedback(null);
+                    setShowPassword(false);
+                  }}
+                  className={`py-2.5 font-medium transition-colors cursor-pointer ${
+                    mode === 'signup'
+                      ? 'bg-[#5A3118] text-[#FFFBF9]'
+                      : 'bg-[#FDF5F2] text-[#78523B] hover:text-[#522B14]'
+                  }`}
+                >
+                  Partner Sign Up
+                </button>
+              </div>
+            </>
+          )}
 
-              {schemaNotice && (
-                <div className="mb-4 p-3.5 text-xs bg-[#FDF5F2] border border-[#DFC1B4] text-[#6E4934]">
-                  {schemaNotice}
-                </div>
-              )}
+          {/* SIGN IN FORM */}
+          {!user && mode === 'signin' && (
+            <div className="space-y-4">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleGoogleAuth}
+                className="w-full min-h-[44px] px-4 py-2.5 text-sm font-medium bg-white border border-[#DFC1B4] text-[#522B14] hover:border-[#8C5A2B] hover:bg-[#FDF5F2] disabled:opacity-60 transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
+              >
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                  />
+                </svg>
+                <span>Continue with Google</span>
+              </button>
 
-              {/* Mode switcher for unauthenticated users */}
-              {!user && mode !== 'update-password' && (
-                <div className="grid grid-cols-2 border border-[#E4C8BC] mb-5 text-xs">
+              <div className="flex items-center gap-3 text-[11px] text-[#8C5A2B]">
+                <span className="h-px flex-1 bg-[#E4C8BC]" aria-hidden="true" />
+                <span>or sign in with email</span>
+                <span className="h-px flex-1 bg-[#E4C8BC]" aria-hidden="true" />
+              </div>
+
+              <form onSubmit={handleSignIn} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="auth-signin-email"
+                  className="block text-xs font-medium text-[#522B14] mb-1.5"
+                >
+                  Email Address
+                </label>
+                <input
+                  id="auth-signin-email"
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="auth-signin-password"
+                  className="block text-xs font-medium text-[#522B14] mb-1.5"
+                >
+                  Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="auth-signin-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter your password"
+                    className="w-full pl-3.5 pr-10 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8C5A2B] hover:text-[#522B14] cursor-pointer"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('signup');
+                    setFeedback(null);
+                  }}
+                  className="text-[#6E4934] hover:text-[#522B14] cursor-pointer"
+                >
+                  Reseller or Wholesaler? <span className="underline">Apply / Sign Up</span>
+                </button>
+                {isSupabaseConfigured && (
                   <button
                     type="button"
                     onClick={() => {
-                      setMode('signin');
+                      setMode('reset');
                       setFeedback(null);
                     }}
-                    className={`py-2.5 font-medium transition-colors cursor-pointer ${
-                      mode === 'signin'
-                        ? 'bg-[#5A3118] text-[#FFFBF9]'
-                        : 'bg-[#FDF5F2] text-[#78523B] hover:text-[#522B14]'
+                    className="text-[#8C5A2B] hover:text-[#522B14] underline cursor-pointer"
+                  >
+                    Forgot password?
+                  </button>
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full min-h-[44px] px-5 py-2.5 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                {submitting ? 'Signing in...' : 'Sign In'}
+              </button>
+            </form>
+            </div>
+          )}
+
+          {/* SIGN UP FORM */}
+          {!user && mode === 'signup' && (
+            <div className="space-y-4">
+              <fieldset className="space-y-2">
+                <legend className="text-xs font-medium text-[#522B14] mb-1">
+                  Partner Account Type
+                </legend>
+                {TRACK_OPTIONS.map((option) => (
+                  <label
+                    key={option.value}
+                    className={`flex items-start gap-3 p-3 border cursor-pointer transition-colors ${
+                      requestedTrack === option.value
+                        ? 'bg-[#FDF5F2] border-[#B6824B]'
+                        : 'bg-white border-[#E4C8BC] hover:border-[#C59B78]'
                     }`}
                   >
-                    Sign In
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('signup');
-                      setFeedback(null);
-                    }}
-                    className={`py-2.5 font-medium transition-colors cursor-pointer ${
-                      mode === 'signup'
-                        ? 'bg-[#5A3118] text-[#FFFBF9]'
-                        : 'bg-[#FDF5F2] text-[#78523B] hover:text-[#522B14]'
-                    }`}
-                  >
-                    Create Account
-                  </button>
-                </div>
-              )}
+                    <input
+                      type="radio"
+                      name="account-track-top"
+                      value={option.value}
+                      checked={requestedTrack === option.value}
+                      onChange={() => setRequestedTrack(option.value)}
+                      className="mt-0.5 accent-[#5A3118]"
+                    />
+                    <span className="text-xs">
+                      <span className="block font-medium text-[#522B14]">{option.label}</span>
+                      <span className="block text-[#78523B] mt-0.5">{option.helper}</span>
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
 
-              {/* SIGN IN FORM */}
-              {!user && mode === 'signin' && (
-                <form onSubmit={handleSignIn} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-medium text-[#522B14] mb-1.5">
-                      Email Address
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      autoComplete="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#522B14] mb-1.5">
-                      Password
-                    </label>
-                    <input
-                      type="password"
-                      required
-                      autoComplete="current-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Enter your password"
-                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
-                    />
-                  </div>
-                  <div className="flex items-center justify-end">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMode('reset');
-                        setFeedback(null);
-                      }}
-                      className="text-xs text-[#8C5A2B] hover:text-[#522B14] underline cursor-pointer"
-                    >
-                      Forgot password?
-                    </button>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full min-h-[44px] px-5 py-2.5 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-60 transition-colors cursor-pointer"
-                  >
-                    {submitting ? 'Signing in...' : 'Sign In'}
-                  </button>
-                </form>
-              )}
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleGoogleAuth}
+                className="w-full min-h-[44px] px-4 py-2.5 text-sm font-medium bg-white border border-[#DFC1B4] text-[#522B14] hover:border-[#8C5A2B] hover:bg-[#FDF5F2] disabled:opacity-60 transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
+              >
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                  />
+                </svg>
+                <span>
+                  Sign Up with Google as{' '}
+                  {requestedTrack === 'supplier' ? 'Wholesaler' : 'Reseller'}
+                </span>
+              </button>
 
-              {/* SIGN UP FORM */}
-              {!user && mode === 'signup' && (
-                <form onSubmit={handleSignUp} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-medium text-[#522B14] mb-1.5">
-                      Full Name
-                    </label>
+              <div className="flex items-center gap-3 text-[11px] text-[#8C5A2B]">
+                <span className="h-px flex-1 bg-[#E4C8BC]" aria-hidden="true" />
+                <span>or sign up with email & password</span>
+                <span className="h-px flex-1 bg-[#E4C8BC]" aria-hidden="true" />
+              </div>
+
+              <form onSubmit={handleSignUp} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="auth-signup-name"
+                  className="block text-xs font-medium text-[#522B14] mb-1.5"
+                >
+                  Full Name
+                </label>
+                <input
+                  id="auth-signup-name"
+                  type="text"
+                  required
+                  autoComplete="name"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Ananya Sharma"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="auth-signup-email"
+                  className="block text-xs font-medium text-[#522B14] mb-1.5"
+                >
+                  Email Address
+                </label>
+                <input
+                  id="auth-signup-email"
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="auth-signup-phone"
+                  className="block text-xs font-medium text-[#522B14] mb-1.5"
+                >
+                  Phone / WhatsApp (India)
+                </label>
+                <input
+                  id="auth-signup-phone"
+                  type="tel"
+                  autoComplete="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="+91 98765 43210"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="auth-signup-password"
+                    className="block text-xs font-medium text-[#522B14] mb-1.5"
+                  >
+                    Password (min. 8)
+                  </label>
+                  <div className="relative">
                     <input
-                      type="text"
-                      required
-                      autoComplete="name"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Ananya Sharma"
-                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#522B14] mb-1.5">
-                      Email Address
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      autoComplete="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#522B14] mb-1.5">
-                      Phone / WhatsApp (India)
-                    </label>
-                    <input
-                      type="tel"
-                      autoComplete="tel"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="+91 98765 43210"
-                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#522B14] mb-1.5">
-                      Password (min. 8 characters)
-                    </label>
-                    <input
-                      type="password"
+                      id="auth-signup-password"
+                      type={showPassword ? 'text' : 'password'}
                       required
                       minLength={8}
                       autoComplete="new-password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Create a strong password"
-                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                      placeholder="Min. 8 chars"
+                      className="w-full pl-3 pr-9 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#8C5A2B] hover:text-[#522B14] cursor-pointer"
+                    >
+                      {showPassword ? (
+                        <EyeOff className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="w-4 h-4" aria-hidden="true" />
+                      )}
+                    </button>
                   </div>
-
-                  <fieldset className="space-y-2">
-                    <legend className="text-xs font-medium text-[#522B14] mb-1">
-                      Account Type
-                    </legend>
-                    {TRACK_OPTIONS.map((option) => (
-                      <label
-                        key={option.value}
-                        className={`flex items-start gap-3 p-3 border cursor-pointer transition-colors ${
-                          requestedTrack === option.value
-                            ? 'bg-[#FDF5F2] border-[#B6824B]'
-                            : 'bg-white border-[#E4C8BC] hover:border-[#C59B78]'
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name="account-track"
-                          value={option.value}
-                          checked={requestedTrack === option.value}
-                          onChange={() => setRequestedTrack(option.value)}
-                          className="mt-0.5 accent-[#5A3118]"
-                        />
-                        <span className="text-xs">
-                          <span className="block font-medium text-[#522B14]">{option.label}</span>
-                          <span className="block text-[#78523B] mt-0.5">{option.helper}</span>
-                        </span>
-                      </label>
-                    ))}
-                  </fieldset>
-
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full min-h-[44px] px-5 py-2.5 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-60 transition-colors cursor-pointer"
+                </div>
+                <div>
+                  <label
+                    htmlFor="auth-signup-confirm"
+                    className="block text-xs font-medium text-[#522B14] mb-1.5"
                   >
-                    {submitting ? 'Creating account...' : 'Create Account'}
-                  </button>
-                </form>
-              )}
+                    Confirm Password
+                  </label>
+                  <input
+                    id="auth-signup-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Repeat password"
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                  />
+                </div>
+              </div>
 
-              {/* RESET PASSWORD REQUEST */}
-              {!user && mode === 'reset' && (
-                <form onSubmit={handleResetRequest} className="space-y-4">
-                  <p className="text-xs text-[#6E4934] leading-relaxed">
-                    Enter your registered email address and we will send a secure password recovery
-                    link.
+              {email.trim().toLowerCase() === SUPER_ADMIN_EMAIL && (
+                <div className="p-3.5 bg-[#FDF5F2] border border-[#B6824B] text-xs text-[#522B14] space-y-1">
+                  <p className="font-medium flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-[#8C5A2B] shrink-0" aria-hidden="true" />
+                    Super Admin Email Detected
                   </p>
-                  <div>
-                    <label className="block text-xs font-medium text-[#522B14] mb-1.5">
-                      Email Address
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full min-h-[44px] px-5 py-2.5 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-60 transition-colors cursor-pointer"
-                  >
-                    {submitting ? 'Sending link...' : 'Send Reset Link'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMode('signin')}
-                    className="w-full text-xs text-[#8C5A2B] hover:text-[#522B14] underline cursor-pointer"
-                  >
-                    Back to Sign In
-                  </button>
-                </form>
-              )}
-
-              {/* PASSWORD RECOVERY UPDATE */}
-              {mode === 'update-password' && (
-                <form onSubmit={handleUpdatePassword} className="space-y-4">
-                  <p className="text-xs text-[#6E4934] leading-relaxed flex items-center gap-2">
-                    <KeyRound className="w-4 h-4 text-[#8C5A2B] shrink-0" aria-hidden="true" />
-                    Choose a new password for your {BRAND_NAME} account.
+                  <p className="text-[#6E4934] leading-relaxed">
+                    Create your password above, then activate Owner Admin access in your profile or
+                    the Owner Admin tab.
                   </p>
-                  <div>
-                    <label className="block text-xs font-medium text-[#522B14] mb-1.5">
-                      New Password (min. 8 characters)
-                    </label>
-                    <input
-                      type="password"
-                      required
-                      minLength={8}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#522B14] mb-1.5">
-                      Confirm New Password
-                    </label>
-                    <input
-                      type="password"
-                      required
-                      minLength={8}
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full min-h-[44px] px-5 py-2.5 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-60 transition-colors cursor-pointer"
-                  >
-                    {submitting ? 'Updating...' : 'Update Password'}
-                  </button>
-                </form>
+                </div>
               )}
 
-              {/* AUTHENTICATED PROFILE MANAGEMENT */}
-              {user && mode === 'account' && (
-                <div className="space-y-5">
-                  <div className="p-4 bg-[#FDF5F2] border border-[#E4C8BC] space-y-2.5">
-                    <div className="flex items-center gap-2.5">
-                      <User className="w-4 h-4 text-[#8C5A2B]" aria-hidden="true" />
-                      <span className="text-sm font-medium text-[#522B14] break-all">
-                        {user.email}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-2 text-[11px]">
-                      {roles.map((role) => (
-                        <span
-                          key={role}
-                          className="px-2.5 py-0.5 bg-[#FFFBF9] border border-[#D4A67C] text-[#522B14] uppercase tracking-wider font-medium"
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full min-h-[44px] px-5 py-2.5 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                {submitting
+                  ? 'Creating account...'
+                  : email.trim().toLowerCase() === SUPER_ADMIN_EMAIL
+                    ? 'Create Super Admin Login'
+                    : 'Create Partner Account'}
+              </button>
+            </form>
+            </div>
+          )}
+
+          {/* RESET PASSWORD REQUEST */}
+          {!user && mode === 'reset' && (
+            <form onSubmit={handleResetRequest} className="space-y-4">
+              <p className="text-xs text-[#6E4934] leading-relaxed">
+                Enter your registered email address and we will send a secure password recovery
+                link.
+              </p>
+              <div>
+                <label
+                  htmlFor="auth-reset-email"
+                  className="block text-xs font-medium text-[#522B14] mb-1.5"
+                >
+                  Email Address
+                </label>
+                <input
+                  id="auth-reset-email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full min-h-[44px] px-5 py-2.5 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                {submitting ? 'Sending link...' : 'Send Reset Link'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('signin')}
+                className="w-full text-xs text-[#8C5A2B] hover:text-[#522B14] underline cursor-pointer"
+              >
+                Back to Sign In
+              </button>
+            </form>
+          )}
+
+          {/* PASSWORD RECOVERY UPDATE */}
+          {mode === 'update-password' && (
+            <form onSubmit={handleUpdatePassword} className="space-y-4">
+              <p className="text-xs text-[#6E4934] leading-relaxed flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[#8C5A2B] shrink-0" aria-hidden="true" />
+                Choose a new password for your {BRAND_NAME} account.
+              </p>
+              <div>
+                <label className="block text-xs font-medium text-[#522B14] mb-1.5">
+                  New Password (min. 8 characters)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#522B14] mb-1.5">
+                  Confirm New Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full min-h-[44px] px-5 py-2.5 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                {submitting ? 'Updating...' : 'Update Password'}
+              </button>
+            </form>
+          )}
+
+          {/* AUTHENTICATED PROFILE MANAGEMENT */}
+          {user && mode === 'account' && (
+            <div className="space-y-5">
+              <div className="p-4 bg-[#FDF5F2] border border-[#E4C8BC] space-y-2">
+                <div className="flex items-center gap-2.5">
+                  <User className="w-4 h-4 text-[#8C5A2B]" aria-hidden="true" />
+                  <span className="text-sm font-medium text-[#522B14] break-all">
+                    {user.email}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#6E4934]">
+                  <span className="font-medium text-[#522B14]">
+                    {roles.length > 0
+                      ? roles.map((r) => r.replace('_', ' ')).join(' · ')
+                      : user.email?.toLowerCase() === SUPER_ADMIN_EMAIL
+                        ? 'Super Admin setup pending'
+                        : 'Partner account'}
+                  </span>
+                  {resellerStatus !== 'none' && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>Reseller: {resellerStatus}</span>
+                    </>
+                  )}
+                  {supplierStatus !== 'none' && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>Wholesaler: {supplierStatus}</span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <form onSubmit={handleSaveProfile} className="space-y-3.5">
+                <div>
+                  <label
+                    htmlFor="auth-profile-name"
+                    className="block text-xs font-medium text-[#522B14] mb-1"
+                  >
+                    Full Name
+                  </label>
+                  <input
+                    id="auth-profile-name"
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="auth-profile-phone"
+                    className="block text-xs font-medium text-[#522B14] mb-1"
+                  >
+                    Phone / WhatsApp
+                  </label>
+                  <input
+                    id="auth-profile-phone"
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+91 98765 43210"
+                    className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full min-h-[42px] px-4 py-2 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {submitting ? 'Saving...' : 'Save Profile'}
+                </button>
+              </form>
+
+              {/* Change Password Accordion */}
+              <div className="pt-3 border-t border-[#EFE0D8]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowChangePassword((prev) => !prev);
+                    setFeedback(null);
+                  }}
+                  className="text-xs font-medium text-[#8C5A2B] hover:text-[#522B14] underline cursor-pointer"
+                >
+                  {showChangePassword ? 'Cancel password change' : 'Change password'}
+                </button>
+
+                {showChangePassword && (
+                  <form onSubmit={handleUpdatePassword} className="mt-3 space-y-3">
+                    {!isSupabaseConfigured && (
+                      <div>
+                        <label
+                          htmlFor="auth-current-pw"
+                          className="block text-xs font-medium text-[#522B14] mb-1"
                         >
-                          {role.replace('_', ' ')}
-                        </span>
-                      ))}
-                      {resellerStatus !== 'none' && (
-                        <span className="px-2.5 py-0.5 bg-[#F6E2DA] border border-[#DFC0B3] text-[#6E4934]">
-                          Reseller: {resellerStatus}
-                        </span>
-                      )}
-                      {supplierStatus !== 'none' && (
-                        <span className="px-2.5 py-0.5 bg-[#F6E2DA] border border-[#DFC0B3] text-[#6E4934]">
-                          Supplier: {supplierStatus}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <form onSubmit={handleSaveProfile} className="space-y-3.5">
+                          Current Password
+                        </label>
+                        <input
+                          id="auth-current-pw"
+                          type="password"
+                          required
+                          value={currentPassword}
+                          onChange={(e) => setCurrentPassword(e.target.value)}
+                          className="w-full px-3 py-2 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                        />
+                      </div>
+                    )}
                     <div>
-                      <label className="block text-xs font-medium text-[#522B14] mb-1">
-                        Full Name
+                      <label
+                        htmlFor="auth-new-pw"
+                        className="block text-xs font-medium text-[#522B14] mb-1"
+                      >
+                        New Password (min. 8 characters)
                       </label>
                       <input
-                        type="text"
+                        id="auth-new-pw"
+                        type="password"
                         required
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                        minLength={8}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-[#522B14] mb-1">
-                        Phone / WhatsApp
+                      <label
+                        htmlFor="auth-confirm-new-pw"
+                        className="block text-xs font-medium text-[#522B14] mb-1"
+                      >
+                        Confirm New Password
                       </label>
                       <input
-                        type="tel"
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="+91 98765 43210"
-                        className="w-full px-3.5 py-2 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                        id="auth-confirm-new-pw"
+                        type="password"
+                        required
+                        minLength={8}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
                       />
                     </div>
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="w-full min-h-[42px] px-4 py-2 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-60 transition-colors cursor-pointer"
+                      className="w-full min-h-[40px] px-4 py-2 text-xs font-medium border border-[#8C5A2B] text-[#522B14] hover:bg-[#FDF5F2] cursor-pointer"
                     >
-                      {submitting ? 'Saving...' : 'Save Profile'}
+                      {submitting ? 'Updating...' : 'Update Password'}
                     </button>
                   </form>
+                )}
+              </div>
 
-                  {!isAdmin && (
-                    <div className="pt-4 border-t border-[#EFE0D8] space-y-2">
-                      <p className="text-xs text-[#78523B] flex items-center gap-1.5">
-                        <ShieldCheck className="w-4 h-4 text-[#8C5A2B]" aria-hidden="true" />
-                        Initial Owner Admin Setup
-                      </p>
-                      <p className="text-[11px] text-[#78523B] leading-relaxed">
-                        If this account matches the server-configured{' '}
-                        <code className="font-mono">ADMIN_BOOTSTRAP_EMAIL</code> and no admin exists
-                        yet, you can claim initial Owner Admin access.
-                      </p>
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        onClick={handleClaimAdmin}
-                        className="w-full min-h-[38px] px-4 py-2 text-xs font-medium border border-[#B6824B] text-[#522B14] hover:bg-[#FDF5F2] transition-colors cursor-pointer"
-                      >
-                        Verify & Claim Owner Admin
-                      </button>
-                    </div>
-                  )}
-
-                  {isAdmin && (
-                    <div className="pt-3 border-t border-[#EFE0D8] flex items-center gap-2 text-xs text-[#284B26]">
-                      <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      <span>Verified Luxuraa Owner Admin</span>
-                    </div>
-                  )}
-
-                  <div className="pt-4 border-t border-[#EFE0D8]">
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={handleSignOut}
-                      className="w-full min-h-[40px] px-4 py-2 text-xs font-medium border border-[#DFC1B4] text-[#6E4934] hover:border-[#8C5A2B] hover:text-[#522B14] transition-colors cursor-pointer"
-                    >
-                      Sign Out
-                    </button>
-                  </div>
+              {!isAdmin && user.email?.toLowerCase() === SUPER_ADMIN_EMAIL && (
+                <div className="pt-4 border-t border-[#EFE0D8] space-y-2">
+                  <p className="text-xs text-[#522B14] font-medium flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-[#8C5A2B]" aria-hidden="true" />
+                    Activate Super Admin Access
+                  </p>
+                  <p className="text-[11px] text-[#78523B] leading-relaxed">
+                    Your email matches the designated Super Admin ({SUPER_ADMIN_EMAIL}). Activate
+                    one-time Owner Admin control below.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleClaimAdmin}
+                    className="w-full min-h-[38px] px-4 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-60 transition-colors cursor-pointer"
+                  >
+                    Activate Super Admin
+                  </button>
                 </div>
               )}
-            </>
+
+              {isAdmin && (
+                <div className="pt-3 border-t border-[#EFE0D8] flex items-center gap-2 text-xs text-[#284B26]">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Verified Luxuraa Super Admin</span>
+                </div>
+              )}
+
+              <div className="pt-4 border-t border-[#EFE0D8]">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={handleSignOut}
+                  className="w-full min-h-[40px] px-4 py-2 text-xs font-medium border border-[#DFC1B4] text-[#6E4934] hover:border-[#8C5A2B] hover:text-[#522B14] transition-colors cursor-pointer"
+                >
+                  Sign Out
+                </button>
+              </div>
+            </div>
           )}
         </div>
       </div>

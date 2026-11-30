@@ -3,6 +3,7 @@ import express, {type Request, type Response} from 'express';
 import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
+import {handleGoogleOAuthCallbackHtml} from './server/lib/authService.ts';
 import {isServerSupabaseConfigured} from './server/lib/supabaseAdmin.ts';
 import {authRouter} from './server/routes/auth.ts';
 
@@ -57,6 +58,45 @@ async function startServer() {
       supabaseConfigured: isServerSupabaseConfigured(),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // Google OAuth popup callback (handles trailing slash too)
+  app.get(['/auth/callback', '/auth/callback/'], async (req: Request, res: Response) => {
+    const result = await handleGoogleOAuthCallbackHtml({
+      code: req.query.code,
+      state: req.query.state,
+      error: req.query.error,
+    });
+    res.status(result.status).type('html').send(result.html);
+  });
+
+  // Lightweight Supabase OAuth popup callback so popup never renders full SPA in iframe-only preview
+  app.get(['/auth/supabase-callback', '/auth/supabase-callback/'], (_req: Request, res: Response) => {
+    res.status(200).type('html').send(`<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Luxuraa Google Sign-In</title>
+  </head>
+  <body style="font-family:system-ui,sans-serif;background:#FDF5F2;color:#522B14;padding:32px;text-align:center;">
+    <p>Completing Google sign-in with Luxuraa...</p>
+    <script>
+      (function () {
+        if (window.opener) {
+          window.opener.postMessage(
+            {
+              type: 'LUXURAA_SUPABASE_OAUTH_RESULT',
+              search: window.location.search || '',
+              hash: window.location.hash || '',
+            },
+            window.location.origin
+          );
+          window.close();
+        }
+      })();
+    </script>
+  </body>
+</html>`);
   });
 
   // Privileged Phase 1 auth routes

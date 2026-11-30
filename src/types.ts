@@ -63,7 +63,13 @@ export interface JewelryPiece {
   id: string;
   sku: string;
   name: string;
-  category: Exclude<JewelryCategory, 'All'>;
+  category: Exclude<JewelryCategory, 'All'> | string;
+  categoryId?: string;
+  subcategoryId?: string;
+  subcategoryName?: string;
+  designNameId?: string;
+  designName?: string;
+  tags?: string[];
   subtitle: string;
   /** Flagship retail price (also shown as suggested selling price for sellers) */
   price: number;
@@ -108,6 +114,8 @@ export interface ResellerAccount {
   boutiqueName: string;
   slug: string;
   status: 'pending_approval' | 'active' | 'paused' | 'rejected';
+  managedByAdmin?: boolean;
+  emblemUrl?: string;
   joinedAt: string;
   bankDetails: BankDetails;
   /** Formatted summary string for quick display */

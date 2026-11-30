@@ -1,20 +1,35 @@
 -- ============================================================================
 -- LUXURAA MIGRATION 0001: IDENTITY, ROLES, RESELLER & SUPPLIER PROFILES
--- Safe & incremental: uses IF NOT EXISTS; never drops or truncates tables.
+-- Production-hardened, transactional, with independent migration tracking.
 -- ============================================================================
+
+BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- Reusable updated_at trigger function
+-- 0. INDEPENDENT APPLICATION MIGRATION LEDGER
+-- Does not assume supabase_migrations.schema_migrations exists and preserves
+-- Supabase's internal migration infrastructure untouched.
+CREATE TABLE IF NOT EXISTS public.app_schema_migrations (
+  version text PRIMARY KEY,
+  name text NOT NULL,
+  applied_at timestamptz NOT NULL DEFAULT now(),
+  applied_by text NOT NULL DEFAULT current_user
+);
+
+-- Reusable updated_at trigger function with explicit search_path
 CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS trigger
 LANGUAGE plpgsql
+SET search_path = public
 AS $$
 BEGIN
   NEW.updated_at = now();
   RETURN NEW;
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.set_updated_at() FROM PUBLIC, anon, authenticated;
 
 -- 1. PROFILES (1:1 with auth.users)
 CREATE TABLE IF NOT EXISTS public.profiles (
@@ -23,9 +38,14 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   full_name text NOT NULL DEFAULT '',
   phone text DEFAULT '',
   avatar_url text,
+  is_active boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Defensive compatibility for partially created profiles tables
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true;
 
 -- 2. USER ROLES (Authoritative RBAC table; never self-assignable to admin)
 CREATE TABLE IF NOT EXISTS public.user_roles (
@@ -81,7 +101,9 @@ CREATE TABLE IF NOT EXISTS public.reseller_stores (
 );
 
 CREATE INDEX IF NOT EXISTS idx_reseller_stores_slug ON public.reseller_stores(slug);
-CREATE INDEX IF NOT EXISTS idx_reseller_stores_custom_domain ON public.reseller_stores(custom_domain) WHERE custom_domain IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_reseller_stores_custom_domain
+  ON public.reseller_stores(custom_domain)
+  WHERE custom_domain IS NOT NULL;
 
 -- 5. SUPPLIER PROFILES (Private manufacturers & wholesalers — never exposed to public/resellers)
 CREATE TABLE IF NOT EXISTS public.supplier_profiles (
@@ -144,7 +166,7 @@ CREATE TRIGGER trg_supplier_profiles_updated_at BEFORE UPDATE ON public.supplier
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 -- Automatic profile + default 'customer' role creation on Supabase Auth sign-up.
--- SECURITY: Always assigns ONLY 'customer'. Never trusts client metadata for 'admin' or 'fulfilment_staff'.
+-- SECURITY: Always assigns ONLY 'customer'. Never trusts client metadata for privileged roles.
 CREATE OR REPLACE FUNCTION public.handle_new_auth_user()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -152,12 +174,13 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-  INSERT INTO public.profiles (id, email, full_name, phone)
+  INSERT INTO public.profiles (id, email, full_name, phone, is_active)
   VALUES (
     NEW.id,
     LOWER(COALESCE(NEW.email, '')),
     COALESCE(NEW.raw_user_meta_data ->> 'full_name', ''),
-    COALESCE(NEW.raw_user_meta_data ->> 'phone', '')
+    COALESCE(NEW.raw_user_meta_data ->> 'phone', ''),
+    true
   )
   ON CONFLICT (id) DO UPDATE
     SET email = EXCLUDED.email,
@@ -171,7 +194,44 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.handle_new_auth_user() FROM PUBLIC, anon, authenticated;
+
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW EXECUTE FUNCTION public.handle_new_auth_user();
+
+-- Verify schema compatibility (guards against pre-existing incompatible tables)
+DO $$
+DECLARE
+  v_missing text[];
+BEGIN
+  SELECT array_agg(req.tbl || '.' || req.col)
+    INTO v_missing
+  FROM (VALUES
+    ('profiles', 'id'), ('profiles', 'email'), ('profiles', 'is_active'),
+    ('user_roles', 'user_id'), ('user_roles', 'role'),
+    ('reseller_profiles', 'user_id'), ('reseller_profiles', 'approval_status'),
+    ('reseller_stores', 'reseller_id'), ('reseller_stores', 'slug'), ('reseller_stores', 'is_live'),
+    ('supplier_profiles', 'user_id'), ('supplier_profiles', 'verification_status'),
+    ('supplier_documents', 'supplier_id'), ('supplier_documents', 'review_status')
+  ) AS req(tbl, col)
+  WHERE NOT EXISTS (
+    SELECT 1 FROM information_schema.columns c
+    WHERE c.table_schema = 'public' AND c.table_name = req.tbl AND c.column_name = req.col
+  );
+
+  IF v_missing IS NOT NULL THEN
+    RAISE EXCEPTION 'Migration 0001 schema incompatibility detected; missing columns: %', v_missing;
+  END IF;
+END;
+$$;
+
+INSERT INTO public.app_schema_migrations (version, name)
+VALUES ('202611220001', 'identity_and_access')
+ON CONFLICT (version) DO UPDATE
+  SET name = EXCLUDED.name,
+      applied_at = now(),
+      applied_by = current_user;
+
+COMMIT;

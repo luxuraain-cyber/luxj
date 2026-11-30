@@ -1,15 +1,28 @@
 -- ============================================================================
 -- LUXURAA MIGRATION 0002: CATALOGUE, PRIVATE SUPPLIER COSTS, RESELLER LISTINGS & CENTRAL INVENTORY
--- Safe & incremental: uses IF NOT EXISTS; keeps supplier costs strictly isolated.
+-- Production-hardened, transactional, requires Migration 0001.
 -- ============================================================================
 
--- 7. PRODUCTS (Public/Reseller catalogue — ZERO supplier identity or wholesale cost fields)
+BEGIN;
+
+-- Dependency preflight: ensure Migration 0001 completed
+DO $$
+BEGIN
+  IF to_regclass('public.profiles') IS NULL
+     OR to_regclass('public.reseller_stores') IS NULL
+     OR to_regclass('public.supplier_profiles') IS NULL THEN
+    RAISE EXCEPTION 'Migration 0002 requires Migration 0001 (identity_and_access) to be applied first.';
+  END IF;
+END;
+$$;
+
+-- 7. PRODUCTS (Catalogue — ZERO supplier identity or wholesale cost fields)
 CREATE TABLE IF NOT EXISTS public.products (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   sku text NOT NULL UNIQUE,
   slug text NOT NULL UNIQUE,
   name text NOT NULL,
-  category text NOT NULL CHECK (category IN ('Necklaces', 'Earrings', 'Bracelets', 'Rings')),
+  category text NOT NULL DEFAULT '',
   subtitle text NOT NULL DEFAULT '',
   description text NOT NULL DEFAULT '',
   size_label text NOT NULL DEFAULT 'Dimension',
@@ -25,12 +38,21 @@ CREATE TABLE IF NOT EXISTS public.products (
   max_retail_price numeric(12,2) CHECK (max_retail_price IS NULL OR max_retail_price >= min_retail_price),
   approved_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
   approved_at timestamptz,
+  submitted_by_user_id uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS idx_products_approval_published ON public.products(approval_status, is_active, is_published);
-CREATE INDEX IF NOT EXISTS idx_products_category ON public.products(category);
+ALTER TABLE public.products
+  ADD COLUMN IF NOT EXISTS submitted_by_user_id uuid REFERENCES public.profiles(id) ON DELETE SET NULL;
+
+ALTER TABLE public.products
+  DROP CONSTRAINT IF EXISTS products_category_check;
+
+CREATE INDEX IF NOT EXISTS idx_products_approval_published
+  ON public.products(approval_status, is_active, is_published);
+CREATE INDEX IF NOT EXISTS idx_products_category
+  ON public.products(category);
 
 -- 8. PRODUCT VARIANTS (Finishes, sizes, and variant-level base/retail price deltas)
 CREATE TABLE IF NOT EXISTS public.product_variants (
@@ -114,7 +136,7 @@ CREATE TABLE IF NOT EXISTS public.inventory_movements (
       'manual_adjustment'
     )
   ),
-  qty_delta integer NOT NULL,
+  qty_delta integer NOT NULL CHECK (qty_delta <> 0),
   reference_type text,
   reference_id uuid,
   reservation_expires_at timestamptz,
@@ -138,12 +160,16 @@ CREATE TABLE IF NOT EXISTS public.reseller_listings (
   UNIQUE (reseller_store_id, product_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_reseller_listings_store ON public.reseller_listings(reseller_store_id) WHERE is_active = true;
+CREATE INDEX IF NOT EXISTS idx_reseller_listings_store
+  ON public.reseller_listings(reseller_store_id)
+  WHERE is_active = true;
 
--- Enforce reseller pricing floor at DB level (retail_price >= products.reseller_base_price and product must be approved)
+-- Enforce reseller pricing floor at DB level (retail_price >= products.reseller_base_price and product must be approved & published)
 CREATE OR REPLACE FUNCTION public.validate_reseller_listing_price()
 RETURNS trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
 AS $$
 DECLARE
   v_base numeric(12,2);
@@ -151,29 +177,32 @@ DECLARE
   v_max numeric(12,2);
   v_status text;
   v_active boolean;
+  v_published boolean;
 BEGIN
-  SELECT reseller_base_price, min_retail_price, max_retail_price, approval_status, is_active
-    INTO v_base, v_min, v_max, v_status, v_active
+  SELECT reseller_base_price, min_retail_price, max_retail_price, approval_status, is_active, is_published
+    INTO v_base, v_min, v_max, v_status, v_active, v_published
   FROM public.products
   WHERE id = NEW.product_id;
 
-  IF NOT FOUND OR v_status <> 'approved' OR v_active IS NOT TRUE THEN
-    RAISE EXCEPTION 'Only approved and active Luxuraa products can be listed by resellers.';
+  IF NOT FOUND OR v_status <> 'approved' OR v_active IS NOT TRUE OR v_published IS NOT TRUE THEN
+    RAISE EXCEPTION 'Only approved, active, and published Luxuraa products can be listed by resellers.';
   END IF;
 
   IF NEW.retail_price < GREATEST(v_base, v_min) THEN
-    RAISE EXCEPTION 'Reseller retail price (₹%) cannot be lower than minimum allowed price (₹%).',
+    RAISE EXCEPTION 'Reseller retail price (INR %) cannot be lower than minimum allowed price (INR %).',
       NEW.retail_price, GREATEST(v_base, v_min);
   END IF;
 
   IF v_max IS NOT NULL AND NEW.retail_price > v_max THEN
-    RAISE EXCEPTION 'Reseller retail price (₹%) exceeds platform maximum (₹%).',
+    RAISE EXCEPTION 'Reseller retail price (INR %) exceeds platform maximum (INR %).',
       NEW.retail_price, v_max;
   END IF;
 
   RETURN NEW;
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.validate_reseller_listing_price() FROM PUBLIC, anon, authenticated;
 
 DROP TRIGGER IF EXISTS trg_validate_reseller_listing_price ON public.reseller_listings;
 CREATE TRIGGER trg_validate_reseller_listing_price
@@ -200,3 +229,39 @@ CREATE TRIGGER trg_inventory_updated_at BEFORE UPDATE ON public.inventory
 DROP TRIGGER IF EXISTS trg_reseller_listings_updated_at ON public.reseller_listings;
 CREATE TRIGGER trg_reseller_listings_updated_at BEFORE UPDATE ON public.reseller_listings
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+-- Verify schema compatibility
+DO $$
+DECLARE
+  v_missing text[];
+BEGIN
+  SELECT array_agg(req.tbl || '.' || req.col)
+    INTO v_missing
+  FROM (VALUES
+    ('products', 'reseller_base_price'), ('products', 'flagship_retail_price'),
+    ('product_variants', 'retail_price_delta'), ('product_variants', 'base_price_delta'),
+    ('supplier_products', 'wholesale_purchase_cost'), ('supplier_products', 'platform_margin'),
+    ('product_images', 'storage_path'),
+    ('inventory', 'on_hand_qty'), ('inventory', 'reserved_qty'), ('inventory', 'available_qty'),
+    ('inventory_movements', 'movement_type'),
+    ('reseller_listings', 'retail_price')
+  ) AS req(tbl, col)
+  WHERE NOT EXISTS (
+    SELECT 1 FROM information_schema.columns c
+    WHERE c.table_schema = 'public' AND c.table_name = req.tbl AND c.column_name = req.col
+  );
+
+  IF v_missing IS NOT NULL THEN
+    RAISE EXCEPTION 'Migration 0002 schema incompatibility detected; missing columns: %', v_missing;
+  END IF;
+END;
+$$;
+
+INSERT INTO public.app_schema_migrations (version, name)
+VALUES ('202611220002', 'catalog_and_inventory')
+ON CONFLICT (version) DO UPDATE
+  SET name = EXCLUDED.name,
+      applied_at = now(),
+      applied_by = current_user;
+
+COMMIT;

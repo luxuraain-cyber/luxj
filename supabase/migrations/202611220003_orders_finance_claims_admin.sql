@@ -1,7 +1,23 @@
 -- ============================================================================
 -- LUXURAA MIGRATION 0003: ORDERS, PAYMENTS, SHIPMENTS, LEDGERS, CLAIMS & AUDIT
--- Currency: INR (numeric(12,2)), Prepaid-only, immutable financial snapshots.
+-- Currency: INR (numeric(12,2)), Prepaid-only, immutable ledgers & financial integrity.
+-- Requires Migrations 0001 and 0002.
 -- ============================================================================
+
+BEGIN;
+
+-- Dependency preflight: ensure Migrations 0001 & 0002 completed
+DO $$
+BEGIN
+  IF to_regclass('public.profiles') IS NULL
+     OR to_regclass('public.reseller_profiles') IS NULL
+     OR to_regclass('public.supplier_profiles') IS NULL
+     OR to_regclass('public.products') IS NULL
+     OR to_regclass('public.inventory_movements') IS NULL THEN
+    RAISE EXCEPTION 'Migration 0003 requires Migrations 0001 and 0002 to be applied first.';
+  END IF;
+END;
+$$;
 
 CREATE SEQUENCE IF NOT EXISTS public.luxuraa_order_number_seq START WITH 5001;
 
@@ -45,7 +61,7 @@ CREATE TABLE IF NOT EXISTS public.orders (
   shipping_fee numeric(12,2) NOT NULL DEFAULT 0 CHECK (shipping_fee >= 0),
   tax_total numeric(12,2) NOT NULL DEFAULT 0 CHECK (tax_total >= 0),
   gateway_fee_estimate numeric(12,2) NOT NULL DEFAULT 0 CHECK (gateway_fee_estimate >= 0),
-  grand_total numeric(12,2) NOT NULL CHECK (grand_total >= 0),
+  grand_total numeric(12,2) NOT NULL CHECK (grand_total >= 0 AND grand_total >= retail_subtotal),
   reseller_base_total numeric(12,2) NOT NULL DEFAULT 0 CHECK (reseller_base_total >= 0),
   wholesale_cost_total numeric(12,2) NOT NULL DEFAULT 0 CHECK (wholesale_cost_total >= 0),
   platform_margin_total numeric(12,2) NOT NULL DEFAULT 0,
@@ -64,6 +80,37 @@ CREATE INDEX IF NOT EXISTS idx_orders_customer ON public.orders(customer_user_id
 CREATE INDEX IF NOT EXISTS idx_orders_status ON public.orders(order_status, payment_status);
 CREATE INDEX IF NOT EXISTS idx_orders_number ON public.orders(order_number);
 
+-- Enforce monotonic payment_status transitions & protect financial snapshots
+CREATE OR REPLACE FUNCTION public.protect_order_payment_transitions()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  IF OLD.currency IS DISTINCT FROM NEW.currency THEN
+    RAISE EXCEPTION 'Order currency is immutable (INR only).';
+  END IF;
+
+  IF OLD.payment_status IS DISTINCT FROM NEW.payment_status THEN
+    IF OLD.payment_status = 'refunded' THEN
+      RAISE EXCEPTION 'Refunded orders cannot transition to another payment status.';
+    END IF;
+    IF OLD.payment_status = 'captured' AND NEW.payment_status IN ('pending', 'authorized', 'failed') THEN
+      RAISE EXCEPTION 'Captured payment cannot revert to %.', NEW.payment_status;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.protect_order_payment_transitions() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_protect_order_payment_transitions ON public.orders;
+CREATE TRIGGER trg_protect_order_payment_transitions
+  BEFORE UPDATE ON public.orders
+  FOR EACH ROW EXECUTE FUNCTION public.protect_order_payment_transitions();
+
 -- 19. SUPPLIER SETTLEMENTS (Created before order_items FK reference)
 CREATE TABLE IF NOT EXISTS public.supplier_settlements (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -73,7 +120,10 @@ CREATE TABLE IF NOT EXISTS public.supplier_settlements (
   period_end date,
   gross_wholesale_amount numeric(12,2) NOT NULL CHECK (gross_wholesale_amount >= 0),
   deductions_amount numeric(12,2) NOT NULL DEFAULT 0 CHECK (deductions_amount >= 0),
-  net_payable_amount numeric(12,2) NOT NULL CHECK (net_payable_amount >= 0),
+  net_payable_amount numeric(12,2) NOT NULL CHECK (
+    net_payable_amount >= 0
+    AND net_payable_amount = gross_wholesale_amount - deductions_amount
+  ),
   status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'approved', 'paid')),
   bank_snapshot jsonb NOT NULL DEFAULT '{}'::jsonb,
   bank_utr_reference text,
@@ -81,10 +131,14 @@ CREATE TABLE IF NOT EXISTS public.supplier_settlements (
   settled_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
   settled_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT chk_supplier_settlement_paid_utr CHECK (
+    status <> 'paid' OR (bank_utr_reference IS NOT NULL AND length(btrim(bank_utr_reference)) > 0)
+  )
 );
 
-CREATE INDEX IF NOT EXISTS idx_supplier_settlements_supplier ON public.supplier_settlements(supplier_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_supplier_settlements_supplier
+  ON public.supplier_settlements(supplier_id, created_at DESC);
 
 -- 15. ORDER ITEMS (Immutable per-line snapshot for financial integrity & supplier attribution)
 CREATE TABLE IF NOT EXISTS public.order_items (
@@ -115,7 +169,7 @@ CREATE TABLE IF NOT EXISTS public.order_items (
 CREATE INDEX IF NOT EXISTS idx_order_items_order ON public.order_items(order_id);
 CREATE INDEX IF NOT EXISTS idx_order_items_supplier ON public.order_items(supplier_id, supplier_settlement_id);
 
--- 16. PAYMENTS (Prepaid gateway records + idempotent webhook deduplication)
+-- 16. PAYMENTS (Prepaid gateway records; strictly server-managed)
 CREATE TABLE IF NOT EXISTS public.payments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   order_id uuid NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
@@ -136,6 +190,31 @@ CREATE TABLE IF NOT EXISTS public.payments (
 );
 
 CREATE INDEX IF NOT EXISTS idx_payments_order ON public.payments(order_id);
+-- Prevent multiple active/captured payments on the same order
+CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_order_active_capture
+  ON public.payments(order_id)
+  WHERE status IN ('authorized', 'captured');
+
+-- 16b. PAYMENT WEBHOOK EVENTS (Idempotent webhook deduplication across payment & refund lifecycle)
+CREATE TABLE IF NOT EXISTS public.payment_webhook_events (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  gateway text NOT NULL CHECK (gateway IN ('razorpay', 'cashfree')),
+  event_id text NOT NULL,
+  event_type text NOT NULL,
+  gateway_order_id text,
+  gateway_payment_id text,
+  payment_id uuid REFERENCES public.payments(id) ON DELETE SET NULL,
+  order_id uuid REFERENCES public.orders(id) ON DELETE SET NULL,
+  signature_verified boolean NOT NULL DEFAULT false,
+  processing_status text NOT NULL DEFAULT 'received' CHECK (processing_status IN ('received', 'processed', 'ignored', 'failed')),
+  payload jsonb NOT NULL,
+  error_message text,
+  processed_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (gateway, event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_payment_webhook_events_order ON public.payment_webhook_events(order_id, created_at DESC);
 
 -- 20. PAYOUT REQUESTS (Weekly Monday reseller bank payouts; created before commission_ledger FK)
 CREATE TABLE IF NOT EXISTS public.payout_requests (
@@ -152,7 +231,10 @@ CREATE TABLE IF NOT EXISTS public.payout_requests (
   processed_at timestamptz,
   rejection_reason text,
   created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT chk_payout_paid_utr CHECK (
+    status <> 'paid' OR (bank_utr_reference IS NOT NULL AND length(btrim(bank_utr_reference)) > 0)
+  )
 );
 
 CREATE INDEX IF NOT EXISTS idx_payout_requests_reseller ON public.payout_requests(reseller_id, created_at DESC);
@@ -175,15 +257,218 @@ CREATE TABLE IF NOT EXISTS public.commission_ledger (
       'admin_adjustment'
     )
   ),
-  amount numeric(12,2) NOT NULL,
+  amount numeric(12,2) NOT NULL CHECK (
+    (entry_type = 'admin_adjustment' AND amount <> 0)
+    OR (entry_type <> 'admin_adjustment' AND amount > 0)
+  ),
   eligible_at timestamptz,
   description text NOT NULL DEFAULT '',
   created_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
-  created_at timestamptz NOT NULL DEFAULT now()
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT chk_commission_order_ref CHECK (
+    entry_type NOT IN ('order_accrual_pending', 'commission_unlocked', 'refund_reversal')
+    OR order_id IS NOT NULL
+  ),
+  CONSTRAINT chk_commission_payout_ref CHECK (
+    entry_type NOT IN ('payout_reserved', 'payout_paid', 'payout_released')
+    OR payout_request_id IS NOT NULL
+  )
 );
 
 CREATE INDEX IF NOT EXISTS idx_commission_ledger_reseller ON public.commission_ledger(reseller_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_commission_ledger_order ON public.commission_ledger(order_id);
+
+-- Idempotency guards against double-accrual, double-unlock, double-reservation, double-payout, or double-release
+CREATE UNIQUE INDEX IF NOT EXISTS uq_commission_ledger_order_accrual
+  ON public.commission_ledger(order_id)
+  WHERE entry_type = 'order_accrual_pending' AND order_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_commission_ledger_order_unlock
+  ON public.commission_ledger(order_id)
+  WHERE entry_type = 'commission_unlocked' AND order_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_commission_ledger_payout_reserve
+  ON public.commission_ledger(payout_request_id)
+  WHERE entry_type = 'payout_reserved' AND payout_request_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_commission_ledger_payout_paid
+  ON public.commission_ledger(payout_request_id)
+  WHERE entry_type = 'payout_paid' AND payout_request_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_commission_ledger_payout_release
+  ON public.commission_ledger(payout_request_id)
+  WHERE entry_type = 'payout_released' AND payout_request_id IS NOT NULL;
+
+-- Validate commission_ledger integrity before insert with transaction-safe per-reseller serialization.
+-- Deterministic lock acquisition order (prevents deadlocks and double-spend race conditions):
+--   1. pg_advisory_xact_lock(hashtext('luxuraa_reseller_ledger'), hashtext(NEW.reseller_id::text))
+--   2. public.reseller_profiles (FOR KEY SHARE)
+--   3. public.payout_requests (FOR UPDATE) when NEW.payout_request_id IS NOT NULL
+--   4. public.orders (FOR SHARE) when NEW.order_id IS NOT NULL
+CREATE OR REPLACE FUNCTION public.validate_commission_ledger_entry()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_accrued numeric(12,2);
+  v_reversed numeric(12,2);
+  v_reserved_amt numeric(12,2);
+  v_payout_amt numeric(12,2);
+  v_payout_reseller uuid;
+  v_payout_status text;
+  v_unlocked numeric(12,2);
+  v_adj numeric(12,2);
+  v_paid numeric(12,2);
+  v_open_reserved numeric(12,2);
+  v_available numeric(12,2);
+BEGIN
+  IF NEW.reseller_id IS NULL THEN
+    RAISE EXCEPTION 'Commission ledger entry requires reseller_id.';
+  END IF;
+
+  -- Step 1: Transaction-scoped per-reseller advisory lock serializes concurrent
+  -- payout reservations, unlocks, reversals, and adjustments under READ COMMITTED.
+  PERFORM pg_advisory_xact_lock(
+    hashtext('luxuraa_reseller_ledger'),
+    hashtext(NEW.reseller_id::text)
+  );
+
+  -- Step 2: Lock parent reseller profile row in consistent parent-before-child order.
+  PERFORM 1
+  FROM public.reseller_profiles
+  WHERE id = NEW.reseller_id
+  FOR KEY SHARE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Reseller profile % not found.', NEW.reseller_id;
+  END IF;
+
+  -- Step 3: Lock referenced payout_request row (if any) before reading balances.
+  IF NEW.payout_request_id IS NOT NULL THEN
+    SELECT requested_amount, reseller_id, status
+      INTO v_payout_amt, v_payout_reseller, v_payout_status
+    FROM public.payout_requests
+    WHERE id = NEW.payout_request_id
+    FOR UPDATE;
+
+    IF NOT FOUND OR v_payout_reseller <> NEW.reseller_id THEN
+      RAISE EXCEPTION 'Payout request % does not belong to reseller %.', NEW.payout_request_id, NEW.reseller_id;
+    END IF;
+  END IF;
+
+  -- Step 4: Lock referenced order row in SHARE mode (if any).
+  IF NEW.order_id IS NOT NULL THEN
+    PERFORM 1
+    FROM public.orders
+    WHERE id = NEW.order_id
+    FOR SHARE;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Referenced order % not found.', NEW.order_id;
+    END IF;
+  END IF;
+
+  IF NEW.entry_type = 'commission_unlocked' THEN
+    SELECT COALESCE(SUM(amount), 0) INTO v_accrued
+    FROM public.commission_ledger
+    WHERE order_id = NEW.order_id
+      AND reseller_id = NEW.reseller_id
+      AND entry_type = 'order_accrual_pending';
+
+    IF v_accrued <= 0 THEN
+      RAISE EXCEPTION 'Cannot unlock commission without a matching pending accrual for order %.', NEW.order_id;
+    END IF;
+
+    IF NEW.amount > v_accrued THEN
+      RAISE EXCEPTION 'Unlocked commission (INR %) exceeds pending accrual (INR %).', NEW.amount, v_accrued;
+    END IF;
+  ELSIF NEW.entry_type = 'refund_reversal' THEN
+    SELECT
+      COALESCE(SUM(CASE WHEN entry_type = 'order_accrual_pending' THEN amount ELSE 0 END), 0),
+      COALESCE(SUM(CASE WHEN entry_type = 'refund_reversal' THEN amount ELSE 0 END), 0)
+    INTO v_accrued, v_reversed
+    FROM public.commission_ledger
+    WHERE order_id = NEW.order_id
+      AND reseller_id = NEW.reseller_id;
+
+    IF (v_reversed + NEW.amount) > v_accrued THEN
+      RAISE EXCEPTION 'Refund reversal exceeds total accrued commission for order %.', NEW.order_id;
+    END IF;
+  ELSIF NEW.entry_type = 'payout_reserved' THEN
+    IF v_payout_status NOT IN ('requested', 'approved') THEN
+      RAISE EXCEPTION 'Cannot reserve funds for payout request % with status %.', NEW.payout_request_id, v_payout_status;
+    END IF;
+
+    IF NEW.amount <> v_payout_amt THEN
+      RAISE EXCEPTION 'Reserved amount (INR %) must equal payout request amount (INR %).', NEW.amount, v_payout_amt;
+    END IF;
+
+    SELECT
+      COALESCE(SUM(CASE WHEN entry_type = 'commission_unlocked' THEN amount ELSE 0 END), 0),
+      COALESCE(SUM(CASE WHEN entry_type = 'admin_adjustment' THEN amount ELSE 0 END), 0),
+      COALESCE(SUM(CASE WHEN entry_type = 'refund_reversal' THEN amount ELSE 0 END), 0),
+      COALESCE(SUM(CASE WHEN entry_type = 'payout_paid' THEN amount ELSE 0 END), 0)
+    INTO v_unlocked, v_adj, v_reversed, v_paid
+    FROM public.commission_ledger
+    WHERE reseller_id = NEW.reseller_id;
+
+    SELECT COALESCE(SUM(r.amount), 0) INTO v_open_reserved
+    FROM public.commission_ledger r
+    WHERE r.reseller_id = NEW.reseller_id
+      AND r.entry_type = 'payout_reserved'
+      AND NOT EXISTS (
+        SELECT 1 FROM public.commission_ledger t
+        WHERE t.payout_request_id = r.payout_request_id
+          AND t.entry_type IN ('payout_paid', 'payout_released')
+      );
+
+    v_available := GREATEST(0, v_unlocked + v_adj - v_reversed - v_paid - v_open_reserved);
+    IF NEW.amount > v_available THEN
+      RAISE EXCEPTION 'Insufficient available balance (INR %) to reserve payout of INR %.', v_available, NEW.amount;
+    END IF;
+  ELSIF NEW.entry_type IN ('payout_paid', 'payout_released') THEN
+    IF NEW.entry_type = 'payout_paid' AND v_payout_status = 'rejected' THEN
+      RAISE EXCEPTION 'Cannot mark rejected payout request % as paid.', NEW.payout_request_id;
+    END IF;
+    IF NEW.entry_type = 'payout_released' AND v_payout_status = 'paid' THEN
+      RAISE EXCEPTION 'Cannot release already paid payout request %.', NEW.payout_request_id;
+    END IF;
+
+    SELECT amount INTO v_reserved_amt
+    FROM public.commission_ledger
+    WHERE payout_request_id = NEW.payout_request_id
+      AND reseller_id = NEW.reseller_id
+      AND entry_type = 'payout_reserved';
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Cannot record % without prior payout_reserved entry.', NEW.entry_type;
+    END IF;
+
+    IF NEW.amount <> v_reserved_amt THEN
+      RAISE EXCEPTION 'Settlement/release amount (INR %) must match reserved amount (INR %).', NEW.amount, v_reserved_amt;
+    END IF;
+
+    IF EXISTS (
+      SELECT 1 FROM public.commission_ledger
+      WHERE payout_request_id = NEW.payout_request_id
+        AND entry_type IN ('payout_paid', 'payout_released')
+    ) THEN
+      RAISE EXCEPTION 'Payout request % already has a terminal ledger entry (paid or released).', NEW.payout_request_id;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.validate_commission_ledger_entry() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_validate_commission_ledger_entry ON public.commission_ledger;
+CREATE TRIGGER trg_validate_commission_ledger_entry
+  BEFORE INSERT ON public.commission_ledger
+  FOR EACH ROW EXECUTE FUNCTION public.validate_commission_ledger_entry();
 
 -- 18. PLATFORM LEDGER (Append-only Luxuraa revenue, packing/delivery, tax, gateway fees & outflows)
 CREATE TABLE IF NOT EXISTS public.platform_ledger (
@@ -203,7 +488,7 @@ CREATE TABLE IF NOT EXISTS public.platform_ledger (
     )
   ),
   direction text NOT NULL CHECK (direction IN ('credit', 'debit')),
-  amount numeric(12,2) NOT NULL CHECK (amount >= 0),
+  amount numeric(12,2) NOT NULL CHECK (amount > 0),
   reference_code text,
   notes text DEFAULT '',
   created_by uuid REFERENCES public.profiles(id) ON DELETE SET NULL,
@@ -274,12 +559,50 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
   entity_id uuid,
   before_data jsonb,
   after_data jsonb,
+  metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
   ip_address inet,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.audit_logs
+  ADD COLUMN IF NOT EXISTS metadata jsonb NOT NULL DEFAULT '{}'::jsonb;
+
 CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON public.audit_logs(entity_type, entity_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON public.audit_logs(actor_user_id, created_at DESC);
+
+-- Append-only immutability guard for ledgers, audit logs, and inventory movements
+CREATE OR REPLACE FUNCTION public.prevent_append_only_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  RAISE EXCEPTION 'Table %.% is append-only; UPDATE and DELETE operations are prohibited.',
+    TG_TABLE_SCHEMA, TG_TABLE_NAME;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.prevent_append_only_mutation() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_immutable_commission_ledger ON public.commission_ledger;
+CREATE TRIGGER trg_immutable_commission_ledger
+  BEFORE UPDATE OR DELETE ON public.commission_ledger
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_append_only_mutation();
+
+DROP TRIGGER IF EXISTS trg_immutable_platform_ledger ON public.platform_ledger;
+CREATE TRIGGER trg_immutable_platform_ledger
+  BEFORE UPDATE OR DELETE ON public.platform_ledger
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_append_only_mutation();
+
+DROP TRIGGER IF EXISTS trg_immutable_audit_logs ON public.audit_logs;
+CREATE TRIGGER trg_immutable_audit_logs
+  BEFORE UPDATE OR DELETE ON public.audit_logs
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_append_only_mutation();
+
+DROP TRIGGER IF EXISTS trg_immutable_inventory_movements ON public.inventory_movements;
+CREATE TRIGGER trg_immutable_inventory_movements
+  BEFORE UPDATE OR DELETE ON public.inventory_movements
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_append_only_mutation();
 
 -- 24. PLATFORM SETTINGS (Single-row global configuration controlled by Admins)
 CREATE TABLE IF NOT EXISTS public.platform_settings (
@@ -331,7 +654,8 @@ DROP TRIGGER IF EXISTS trg_platform_settings_updated_at ON public.platform_setti
 CREATE TRIGGER trg_platform_settings_updated_at BEFORE UPDATE ON public.platform_settings
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
--- Ledger-based reseller balance function (never relies on editable balance columns)
+-- Ledger-based reseller balance function with STRICT ownership enforcement
+-- Only the owning reseller or an authenticated Luxuraa admin (or service_role) may query p_reseller_id.
 CREATE OR REPLACE FUNCTION public.get_reseller_commission_summary(p_reseller_id uuid)
 RETURNS TABLE (
   pending_earnings numeric(12,2),
@@ -341,29 +665,141 @@ RETURNS TABLE (
   total_paid_out numeric(12,2),
   available_to_withdraw numeric(12,2)
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
 SET search_path = public
 AS $$
-  WITH totals AS (
+DECLARE
+  v_uid uuid := auth.uid();
+  v_jwt_role text := COALESCE(NULLIF(current_setting('request.jwt.claim.role', true), ''), '');
+  v_is_admin boolean := false;
+  v_is_owner boolean := false;
+BEGIN
+  IF p_reseller_id IS NULL THEN
+    RAISE EXCEPTION 'Reseller ID is required.' USING ERRCODE = '22023';
+  END IF;
+
+  IF v_jwt_role = 'service_role' OR (v_uid IS NULL AND session_user IN ('postgres', 'supabase_admin')) THEN
+    v_is_admin := true;
+  ELSIF v_uid IS NULL THEN
+    RAISE EXCEPTION 'Authentication required.' USING ERRCODE = '42501';
+  ELSE
+    SELECT EXISTS (
+      SELECT 1 FROM public.user_roles ur
+      WHERE ur.user_id = v_uid AND ur.role = 'admin'
+    ) INTO v_is_admin;
+
+    SELECT EXISTS (
+      SELECT 1 FROM public.reseller_profiles rp
+      WHERE rp.id = p_reseller_id AND rp.user_id = v_uid
+    ) INTO v_is_owner;
+  END IF;
+
+  IF NOT (v_is_admin OR v_is_owner) THEN
+    RAISE EXCEPTION 'Forbidden: you are not authorized to view this reseller financial summary.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
+  WITH base AS (
     SELECT
-      COALESCE(SUM(CASE WHEN entry_type = 'order_accrual_pending' THEN amount ELSE 0 END), 0) AS accrued,
-      COALESCE(SUM(CASE WHEN entry_type = 'commission_unlocked' THEN amount ELSE 0 END), 0) AS unlocked,
-      COALESCE(SUM(CASE WHEN entry_type = 'refund_reversal' THEN ABS(amount) ELSE 0 END), 0) AS reversals,
-      COALESCE(SUM(CASE WHEN entry_type = 'payout_reserved' THEN ABS(amount) ELSE 0 END), 0)
-        - COALESCE(SUM(CASE WHEN entry_type IN ('payout_paid', 'payout_released') THEN ABS(amount) ELSE 0 END), 0) AS reserved,
-      COALESCE(SUM(CASE WHEN entry_type = 'payout_paid' THEN ABS(amount) ELSE 0 END), 0) AS paid,
-      COALESCE(SUM(CASE WHEN entry_type = 'admin_adjustment' THEN amount ELSE 0 END), 0) AS adjustments
-    FROM public.commission_ledger
-    WHERE reseller_id = p_reseller_id
+      COALESCE(SUM(CASE WHEN cl.entry_type = 'commission_unlocked' THEN cl.amount ELSE 0 END), 0) AS unlocked,
+      COALESCE(SUM(CASE WHEN cl.entry_type = 'refund_reversal' THEN cl.amount ELSE 0 END), 0) AS reversals,
+      COALESCE(SUM(CASE WHEN cl.entry_type = 'payout_paid' THEN cl.amount ELSE 0 END), 0) AS paid,
+      COALESCE(SUM(CASE WHEN cl.entry_type = 'admin_adjustment' THEN cl.amount ELSE 0 END), 0) AS adjustments
+    FROM public.commission_ledger cl
+    WHERE cl.reseller_id = p_reseller_id
+  ),
+  pending_orders AS (
+    SELECT
+      COALESCE(SUM(
+        GREATEST(
+          0,
+          acc.amount - COALESCE((
+            SELECT SUM(rev.amount)
+            FROM public.commission_ledger rev
+            WHERE rev.order_id = acc.order_id
+              AND rev.reseller_id = p_reseller_id
+              AND rev.entry_type = 'refund_reversal'
+          ), 0)
+        )
+      ), 0) AS pending_amt
+    FROM public.commission_ledger acc
+    WHERE acc.reseller_id = p_reseller_id
+      AND acc.entry_type = 'order_accrual_pending'
+      AND NOT EXISTS (
+        SELECT 1 FROM public.commission_ledger unl
+        WHERE unl.order_id = acc.order_id
+          AND unl.reseller_id = p_reseller_id
+          AND unl.entry_type = 'commission_unlocked'
+      )
+  ),
+  open_reservations AS (
+    SELECT COALESCE(SUM(resv.amount), 0) AS reserved_amt
+    FROM public.commission_ledger resv
+    WHERE resv.reseller_id = p_reseller_id
+      AND resv.entry_type = 'payout_reserved'
+      AND NOT EXISTS (
+        SELECT 1 FROM public.commission_ledger term
+        WHERE term.payout_request_id = resv.payout_request_id
+          AND term.entry_type IN ('payout_paid', 'payout_released')
+      )
   )
   SELECT
-    GREATEST(0, accrued - unlocked)::numeric(12,2) AS pending_earnings,
-    unlocked::numeric(12,2) AS unlocked_earnings,
-    reversals::numeric(12,2) AS refund_reversals,
-    GREATEST(0, reserved)::numeric(12,2) AS reserved_for_payout,
-    paid::numeric(12,2) AS total_paid_out,
-    GREATEST(0, unlocked + adjustments - reversals - paid - GREATEST(0, reserved))::numeric(12,2) AS available_to_withdraw
-  FROM totals;
+    pending_orders.pending_amt::numeric(12,2) AS pending_earnings,
+    base.unlocked::numeric(12,2) AS unlocked_earnings,
+    base.reversals::numeric(12,2) AS refund_reversals,
+    open_reservations.reserved_amt::numeric(12,2) AS reserved_for_payout,
+    base.paid::numeric(12,2) AS total_paid_out,
+    GREATEST(
+      0,
+      base.unlocked + base.adjustments - base.reversals - base.paid - open_reservations.reserved_amt
+    )::numeric(12,2) AS available_to_withdraw
+  FROM base, pending_orders, open_reservations;
+END;
 $$;
+
+REVOKE ALL ON FUNCTION public.get_reseller_commission_summary(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_reseller_commission_summary(uuid) TO authenticated, service_role;
+
+-- Verify schema compatibility
+DO $$
+DECLARE
+  v_missing text[];
+BEGIN
+  SELECT array_agg(req.tbl || '.' || req.col)
+    INTO v_missing
+  FROM (VALUES
+    ('orders', 'order_number'), ('orders', 'currency'), ('orders', 'payment_status'),
+    ('order_items', 'unit_wholesale_cost'), ('order_items', 'unit_platform_margin'),
+    ('payments', 'gateway_order_id'), ('payments', 'status'),
+    ('payment_webhook_events', 'event_id'), ('payment_webhook_events', 'signature_verified'),
+    ('supplier_settlements', 'net_payable_amount'), ('supplier_settlements', 'status'),
+    ('payout_requests', 'requested_amount'), ('payout_requests', 'status'),
+    ('commission_ledger', 'entry_type'), ('commission_ledger', 'amount'),
+    ('platform_ledger', 'entry_type'), ('platform_ledger', 'direction'),
+    ('shipments', 'shipment_status'),
+    ('damage_claims', 'claim_number'), ('damage_claims', 'status'),
+    ('audit_logs', 'action'), ('audit_logs', 'metadata'),
+    ('platform_settings', 'currency')
+  ) AS req(tbl, col)
+  WHERE NOT EXISTS (
+    SELECT 1 FROM information_schema.columns c
+    WHERE c.table_schema = 'public' AND c.table_name = req.tbl AND c.column_name = req.col
+  );
+
+  IF v_missing IS NOT NULL THEN
+    RAISE EXCEPTION 'Migration 0003 schema incompatibility detected; missing columns: %', v_missing;
+  END IF;
+END;
+$$;
+
+INSERT INTO public.app_schema_migrations (version, name)
+VALUES ('202611220003', 'orders_finance_claims_admin')
+ON CONFLICT (version) DO UPDATE
+  SET name = EXCLUDED.name,
+      applied_at = now(),
+      applied_by = current_user;
+
+COMMIT;

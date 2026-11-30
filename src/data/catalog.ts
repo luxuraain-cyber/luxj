@@ -13,6 +13,7 @@ import type {
 export const BRAND_NAME = 'Luxuraa';
 export const BRAND_TAGLINE = 'A little sparkle. A lot of style.';
 export const BRAND_LOGO = '/src/assets/images/luxuraa_gold_emblem_1795368375174.jpg';
+export const CATU_EMBLEM = '/src/assets/images/Catu_s_Blush_Gold_Jewelry_Emblem_53b647bd.png';
 export const HERO_IMAGE = '/src/assets/images/hero_couture_necklace_1795361885558.jpg';
 
 export const STUDIO_IMAGE_PRESETS = [
@@ -454,6 +455,37 @@ export const INITIAL_SUPPLIERS: SupplierAccount[] = [
 ];
 
 export const INITIAL_RESELLERS: ResellerAccount[] = [
+  {
+    id: 'res-catu',
+    ownerName: 'Catherine',
+    email: 'catherine@catusjewellery.in',
+    boutiqueName: "Catu's Jewellery",
+    slug: 'catus-jewellery',
+    status: 'active',
+    managedByAdmin: true,
+    emblemUrl: CATU_EMBLEM,
+    joinedAt: 'Nov 29, 2026',
+    bankDetails: {
+      accountHolderName: 'Catherine',
+      bankName: '',
+      accountNumber: '',
+      routingOrIfsc: '',
+    },
+    payoutAccount: 'Bank account pending (Add later)',
+    customDomain: '',
+    customDomainStatus: 'none',
+    storeTagline: "Curated 18K gold-vermeil jewellery by Catherine · Handled by Luxuraa",
+    whatsappNumber: '',
+    listings: [
+      {productId: 'valois-pave-collar', retailPrice: 3499},
+      {productId: 'seraphina-emerald-pendant', retailPrice: 1799},
+      {productId: 'lumiere-tennis-choker', retailPrice: 2699},
+      {productId: 'celeste-baroque-earrings', retailPrice: 1499},
+      {productId: 'aurelia-hammered-cuff', retailPrice: 2399},
+      {productId: 'solstice-emerald-ring', retailPrice: 1399},
+      {productId: 'velours-braided-hoops', retailPrice: 1299},
+    ],
+  },
   {
     id: 'res-ananya',
     ownerName: 'Ananya Sharma',

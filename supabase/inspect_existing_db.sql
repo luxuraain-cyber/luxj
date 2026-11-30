@@ -17,9 +17,110 @@ FROM information_schema.columns
 WHERE table_schema = 'public'
 ORDER BY table_name, ordinal_position;
 
--- 3. Existing Supabase schema migrations (if any)
-SELECT version, name
-FROM supabase_migrations.schema_migrations
+-- 3. Existing Supabase schema migrations (safe when supabase_migrations.schema_migrations does not exist)
+WITH migration_table AS (
+  SELECT
+    to_regclass('supabase_migrations.schema_migrations') AS rel,
+    EXISTS (
+      SELECT 1
+      FROM information_schema.columns
+      WHERE table_schema = 'supabase_migrations'
+        AND table_name = 'schema_migrations'
+        AND column_name = 'name'
+    ) AS has_name_col
+),
+rows_xml AS (
+  SELECT
+    rel,
+    CASE
+      WHEN rel IS NOT NULL AND has_name_col THEN
+        query_to_xml(
+          'SELECT version::text AS version, COALESCE(name::text, '''') AS name FROM supabase_migrations.schema_migrations ORDER BY version',
+          false,
+          false,
+          ''
+        )
+      WHEN rel IS NOT NULL THEN
+        query_to_xml(
+          'SELECT version::text AS version, ''(no name column)''::text AS name FROM supabase_migrations.schema_migrations ORDER BY version',
+          false,
+          false,
+          ''
+        )
+      ELSE NULL::xml
+    END AS doc
+  FROM migration_table
+),
+parsed AS (
+  SELECT x.version, x.name
+  FROM rows_xml r,
+  LATERAL xmltable(
+    '/table/row'
+    PASSING r.doc
+    COLUMNS
+      version text PATH 'version',
+      name text PATH 'name'
+  ) AS x
+  WHERE r.doc IS NOT NULL
+)
+SELECT
+  COALESCE(p.version, 'N/A') AS version,
+  COALESCE(
+    NULLIF(p.name, ''),
+    CASE
+      WHEN mt.rel IS NULL THEN 'INFO: supabase_migrations.schema_migrations does not exist'
+      WHEN p.version IS NOT NULL THEN '(unnamed migration)'
+      ELSE 'INFO: supabase_migrations.schema_migrations exists (0 rows)'
+    END
+  ) AS migration_status
+FROM migration_table mt
+LEFT JOIN parsed p ON true
+ORDER BY version;
+
+-- 3b. Existing Luxuraa application migration ledger (if already created)
+WITH app_mig_table AS (
+  SELECT to_regclass('public.app_schema_migrations') AS rel
+),
+app_rows_xml AS (
+  SELECT
+    rel,
+    CASE
+      WHEN rel IS NOT NULL THEN
+        query_to_xml(
+          'SELECT version::text AS version, name::text AS name, applied_at::text AS applied_at FROM public.app_schema_migrations ORDER BY version',
+          false,
+          false,
+          ''
+        )
+      ELSE NULL::xml
+    END AS doc
+  FROM app_mig_table
+),
+app_parsed AS (
+  SELECT x.version, x.name, x.applied_at
+  FROM app_rows_xml r,
+  LATERAL xmltable(
+    '/table/row'
+    PASSING r.doc
+    COLUMNS
+      version text PATH 'version',
+      name text PATH 'name',
+      applied_at text PATH 'applied_at'
+  ) AS x
+  WHERE r.doc IS NOT NULL
+)
+SELECT
+  COALESCE(p.version, 'N/A') AS version,
+  COALESCE(
+    NULLIF(p.name, ''),
+    CASE
+      WHEN amt.rel IS NULL THEN 'INFO: public.app_schema_migrations does not exist yet'
+      ELSE 'INFO: public.app_schema_migrations exists (0 rows)'
+    END
+  ) AS app_migration_status,
+  p.applied_at
+FROM app_mig_table amt
+LEFT JOIN app_parsed p ON true
 ORDER BY version;
 
 -- 4. Existing Row Level Security (RLS) status on public tables

@@ -8,7 +8,8 @@ interface HeaderProps {
   onOpenCart: () => void;
   onSelectView: (view: AppView) => void;
   onNavigateSection: (sectionId: string) => void;
-  onOpenAuth?: () => void;
+  onOpenAuth?: (mode?: 'signin' | 'signup') => void;
+  isSignedIn?: boolean;
   authLabel?: string;
 }
 
@@ -19,6 +20,7 @@ export function Header({
   onSelectView,
   onNavigateSection,
   onOpenAuth,
+  isSignedIn = false,
   authLabel = 'Sign In',
 }: HeaderProps) {
   return (
@@ -108,16 +110,35 @@ export function Header({
 
         {/* Zone 3: Account & primary action */}
         <div className="flex items-center gap-2.5 shrink-0">
-          {onOpenAuth && (
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="inline-flex items-center gap-2 min-h-[40px] px-3.5 py-2 text-xs sm:text-sm font-medium border border-[#DFC1B4] bg-[#FFFBF9] text-[#522B14] hover:border-[#8C5A2B] transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#B6824B] focus-visible:outline-offset-2"
-            >
-              <User className="w-4 h-4 text-[#8C5A2B] shrink-0" aria-hidden="true" />
-              <span className="max-w-[96px] truncate">{authLabel}</span>
-            </button>
-          )}
+          {onOpenAuth &&
+            (isSignedIn ? (
+              <button
+                type="button"
+                onClick={() => onOpenAuth('signin')}
+                className="inline-flex items-center gap-2 min-h-[40px] px-3.5 py-2 text-xs sm:text-sm font-medium border border-[#DFC1B4] bg-[#FFFBF9] text-[#522B14] hover:border-[#8C5A2B] transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#B6824B] focus-visible:outline-offset-2"
+              >
+                <User className="w-4 h-4 text-[#8C5A2B] shrink-0" aria-hidden="true" />
+                <span className="max-w-[96px] truncate">{authLabel}</span>
+              </button>
+            ) : (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth('signin')}
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs sm:text-sm font-medium border border-[#DFC1B4] bg-[#FFFBF9] text-[#522B14] hover:border-[#8C5A2B] transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#B6824B] focus-visible:outline-offset-2"
+                >
+                  <User className="w-3.5 h-3.5 text-[#8C5A2B] shrink-0" aria-hidden="true" />
+                  <span>Partner Login</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth('signup')}
+                  className="hidden sm:inline-flex items-center min-h-[40px] px-3 py-2 text-xs sm:text-sm font-medium text-[#522B14] hover:text-[#8C5A2B] underline underline-offset-4 transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Sign Up
+                </button>
+              </div>
+            ))}
           {activeView === 'storefront' ? (
             <button
               type="button"

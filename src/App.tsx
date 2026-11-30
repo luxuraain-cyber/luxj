@@ -34,7 +34,12 @@ import type {
   SupplierSettlement,
   WithdrawalRequest,
 } from './types';
-import {calculateUnitSellerMargin, formatCurrency} from './utils/finance';
+import {
+  calculateUnitSellerMargin,
+  formatBankSummary,
+  formatCurrency,
+  hasCompleteBankDetails,
+} from './utils/finance';
 import {Header} from './components/Header';
 import {ResilientImage} from './components/ResilientImage';
 import {ProductDetailModal} from './components/ProductDetailModal';
@@ -63,12 +68,6 @@ interface PersistedPlatformState {
   supplierSettlements: SupplierSettlement[];
   damageClaims: DamageClaim[];
   settings: PlatformSettings;
-}
-
-function formatBankSummary(bank: BankDetails): string {
-  const digits = bank.accountNumber.replace(/\s+/g, '');
-  const tail = digits.slice(-4) || digits;
-  return `${bank.bankName} •••• ${tail} (${bank.accountHolderName})`;
 }
 
 function normalizeDomain(raw: string): string {
@@ -122,19 +121,31 @@ function loadInitialState(): PersistedPlatformState {
       };
     }
     const parsed = JSON.parse(raw) as Partial<PersistedPlatformState>;
+    const catuDefault = INITIAL_RESELLERS.find((r) => r.id === 'res-catu');
+    const normalizedResellers: ResellerAccount[] =
+      Array.isArray(parsed.resellers) && parsed.resellers.length > 0
+        ? parsed.resellers.map((r) => ({
+            ...r,
+            managedByAdmin: r.managedByAdmin ?? false,
+            emblemUrl: r.emblemUrl ?? (r.id === 'res-catu' ? catuDefault?.emblemUrl : undefined),
+            payoutAccount: formatBankSummary(r.bankDetails),
+            customDomain: r.customDomain ?? '',
+            customDomainStatus: r.customDomainStatus ?? 'none',
+          }))
+        : INITIAL_RESELLERS;
+
+    const resellersWithCatu =
+      catuDefault &&
+      !normalizedResellers.some((r) => r.id === catuDefault.id || r.slug === catuDefault.slug)
+        ? [catuDefault, ...normalizedResellers]
+        : normalizedResellers;
+
     return {
       products:
         Array.isArray(parsed.products) && parsed.products.length > 0
           ? parsed.products
           : INITIAL_CATALOG_PIECES,
-      resellers:
-        Array.isArray(parsed.resellers) && parsed.resellers.length > 0
-          ? parsed.resellers.map((r) => ({
-              ...r,
-              customDomain: r.customDomain ?? '',
-              customDomainStatus: r.customDomainStatus ?? 'none',
-            }))
-          : INITIAL_RESELLERS,
+      resellers: resellersWithCatu,
       suppliers:
         Array.isArray(parsed.suppliers) && parsed.suppliers.length > 0
           ? parsed.suppliers
@@ -183,7 +194,7 @@ export default function App() {
 
   const [activeView, setActiveView] = useState<AppView>('storefront');
   const [activeResellerId, setActiveResellerId] = useState<string>(
-    initial.resellers[0]?.id ?? 'res-ananya'
+    initial.resellers[0]?.id ?? 'res-catu'
   );
   const [activeSupplierId, setActiveSupplierId] = useState<string>(
     initial.suppliers[0]?.id ?? 'sup-aurelia'
@@ -204,9 +215,15 @@ export default function App() {
   const [isVaultOpen, setIsVaultOpen] = useState(false);
   const [isTrackModalOpen, setIsTrackModalOpen] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup'>('signin');
   const [salonModalMode, setSalonModalMode] = useState<'consultation' | 'care' | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const {user, profile, isPasswordRecovery} = useAuth();
+
+  const openAuthModal = (mode: 'signin' | 'signup' = 'signin') => {
+    setAuthModalMode(mode);
+    setIsAuthModalOpen(true);
+  };
 
   useEffect(() => {
     if (isPasswordRecovery) {
@@ -662,6 +679,61 @@ export default function App() {
     );
   };
 
+  const handleAdminCreateStore = (payload: {
+    ownerName: string;
+    email: string;
+    boutiqueName: string;
+    slug: string;
+    managedByAdmin: boolean;
+    bankDetails: BankDetails;
+    storeTagline?: string;
+    whatsappNumber?: string;
+    customDomain?: string;
+    includeFlagshipCatalog?: boolean;
+  }) => {
+    const cleanedDomain = payload.customDomain ? normalizeDomain(payload.customDomain) : '';
+    const activeApproved = products.filter(
+      (p) => p.active && p.approvalStatus !== 'pending' && p.approvalStatus !== 'rejected'
+    );
+    const newAccount: ResellerAccount = {
+      id: `res-${Date.now()}`,
+      ownerName: payload.ownerName,
+      email: payload.email,
+      boutiqueName: payload.boutiqueName,
+      slug: payload.slug,
+      status: 'active',
+      managedByAdmin: payload.managedByAdmin,
+      joinedAt: new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: '2-digit',
+        year: 'numeric',
+      }),
+      bankDetails: payload.bankDetails,
+      payoutAccount: formatBankSummary(payload.bankDetails),
+      customDomain: cleanedDomain,
+      customDomainStatus: cleanedDomain ? 'pending_dns' : 'none',
+      storeTagline: payload.storeTagline || undefined,
+      whatsappNumber: payload.whatsappNumber || undefined,
+      listings: payload.includeFlagshipCatalog
+        ? activeApproved.map((p) => ({productId: p.id, retailPrice: p.price}))
+        : [],
+    };
+    setResellers((prev) => [newAccount, ...prev]);
+    setActiveResellerId(newAccount.id);
+    showToast(
+      `Store "${newAccount.boutiqueName}" created & live at ${settings.primaryDomain}/${newAccount.slug}`
+    );
+  };
+
+  const handleToggleResellerManagedByAdmin = (resellerId: string) => {
+    setResellers((prev) =>
+      prev.map((r) =>
+        r.id === resellerId ? {...r, managedByAdmin: !r.managedByAdmin} : r
+      )
+    );
+    showToast('Updated store management mode');
+  };
+
   const handleUpdateBankDetails = (resellerId: string, bankDetails: BankDetails) => {
     const summary = formatBankSummary(bankDetails);
     setResellers((prev) =>
@@ -763,6 +835,10 @@ export default function App() {
   };
 
   const handleRequestWithdrawal = (reseller: ResellerAccount, amount: number) => {
+    if (!hasCompleteBankDetails(reseller.bankDetails)) {
+      showToast('Please add complete bank account details before requesting a payout.');
+      return;
+    }
     const newReq: WithdrawalRequest = {
       id: `wd-${Date.now()}`,
       reference: `WD-${Math.floor(4700 + Math.random() * 5000)}`,
@@ -770,7 +846,7 @@ export default function App() {
       boutiqueName: reseller.boutiqueName,
       ownerName: reseller.ownerName,
       bankDetails: reseller.bankDetails,
-      payoutAccount: reseller.payoutAccount,
+      payoutAccount: formatBankSummary(reseller.bankDetails),
       amount: Math.round(amount * 100) / 100,
       requestedAt: new Date().toLocaleDateString('en-US', {
         month: 'short',
@@ -872,6 +948,16 @@ export default function App() {
   };
 
   const handleSettleWithdrawal = (withdrawalId: string, settlementRef: string) => {
+    const target = withdrawals.find((w) => w.id === withdrawalId);
+    const reseller = target ? resellers.find((r) => r.id === target.resellerId) : undefined;
+    const effectiveBank =
+      target && hasCompleteBankDetails(target.bankDetails)
+        ? target.bankDetails
+        : reseller?.bankDetails;
+    if (!hasCompleteBankDetails(effectiveBank)) {
+      showToast('Add complete bank account details for this store before marking payout as paid.');
+      return;
+    }
     const today = new Date().toLocaleDateString('en-US', {
       month: 'short',
       day: '2-digit',
@@ -882,6 +968,8 @@ export default function App() {
         w.id === withdrawalId
           ? {
               ...w,
+              bankDetails: effectiveBank!,
+              payoutAccount: formatBankSummary(effectiveBank!),
               status: 'paid',
               settledAt: today,
               settlementRef: settlementRef || `MON-UTR-${Date.now().toString().slice(-4)}`,
@@ -1141,7 +1229,8 @@ export default function App() {
         onOpenCart={() => setIsCartOpen(true)}
         onSelectView={(view) => setActiveView(view)}
         onNavigateSection={handleNavigateSection}
-        onOpenAuth={() => setIsAuthModalOpen(true)}
+        onOpenAuth={openAuthModal}
+        isSignedIn={Boolean(user)}
         authLabel={headerAuthLabel}
       />
 
@@ -1175,6 +1264,14 @@ export default function App() {
         <div className="bg-[#5A3118] text-[#FFFBF9] px-6 py-2.5 text-xs">
           <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              {activeBoutique.emblemUrl && (
+                <img
+                  src={activeBoutique.emblemUrl}
+                  alt={`${activeBoutique.boutiqueName} emblem`}
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-full object-cover border border-[#D4A67C] bg-[#FFFBF9]"
+                />
+              )}
               <span>
                 Shopping <strong>{activeBoutique.boutiqueName}</strong>
               </span>
@@ -1207,7 +1304,7 @@ export default function App() {
       {activeView === 'reseller' ? (
         <ProtectedPortalGate
           portal="reseller"
-          onOpenAuth={() => setIsAuthModalOpen(true)}
+          onOpenAuth={openAuthModal}
           onReturnStorefront={() => setActiveView('storefront')}
         >
           <ResellerPortal
@@ -1238,7 +1335,7 @@ export default function App() {
       ) : activeView === 'supplier' ? (
         <ProtectedPortalGate
           portal="supplier"
-          onOpenAuth={() => setIsAuthModalOpen(true)}
+          onOpenAuth={openAuthModal}
           onReturnStorefront={() => setActiveView('storefront')}
         >
           <SupplierPortal
@@ -1257,7 +1354,7 @@ export default function App() {
       ) : activeView === 'admin' ? (
         <ProtectedPortalGate
           portal="admin"
-          onOpenAuth={() => setIsAuthModalOpen(true)}
+          onOpenAuth={openAuthModal}
           onReturnStorefront={() => setActiveView('storefront')}
         >
           <AdminPortal
@@ -1286,6 +1383,14 @@ export default function App() {
             onRejectReseller={handleRejectReseller}
             onToggleResellerStatus={handleToggleResellerStatus}
             onVerifyResellerDomain={handleVerifyResellerDomain}
+            onAdminCreateStore={handleAdminCreateStore}
+            onToggleResellerManagedByAdmin={handleToggleResellerManagedByAdmin}
+            onUpdateResellerBankDetails={handleUpdateBankDetails}
+            onUpdateResellerStoreName={handleUpdateStoreName}
+            onUpdateResellerStoreProfile={handleUpdateStoreProfile}
+            onToggleResellerListing={handleToggleResellerListing}
+            onUpdateResellerListingPrice={handleUpdateResellerListingPrice}
+            onRequestWithdrawal={handleRequestWithdrawal}
             onPreviewBoutique={(slug) => {
               updateBoutiqueUrl(slug);
               setActiveView('storefront');
@@ -1854,7 +1959,11 @@ export default function App() {
         onSubmitDamageClaim={handleSubmitDamageClaim}
       />
 
-      <AuthModal isOpen={isAuthModalOpen} onClose={() => setIsAuthModalOpen(false)} />
+      <AuthModal
+        isOpen={isAuthModalOpen}
+        initialMode={authModalMode}
+        onClose={() => setIsAuthModalOpen(false)}
+      />
     </div>
   );
 }
