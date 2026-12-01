@@ -7,6 +7,7 @@ interface HeaderProps {
   cartCount: number;
   onOpenCart: () => void;
   onSelectView: (view: AppView) => void;
+  onOpenMainStorefront?: () => void;
   onNavigateSection: (sectionId: string) => void;
   onOpenAuth?: (mode?: 'signin' | 'signup') => void;
   isSignedIn?: boolean;
@@ -18,6 +19,7 @@ export function Header({
   cartCount,
   onOpenCart,
   onSelectView,
+  onOpenMainStorefront,
   onNavigateSection,
   onOpenAuth,
   isSignedIn = false,
@@ -31,8 +33,12 @@ export function Header({
           href="#top"
           onClick={(e) => {
             e.preventDefault();
-            onSelectView('storefront');
-            onNavigateSection('top');
+            if (onOpenMainStorefront) {
+              onOpenMainStorefront();
+            } else {
+              onSelectView('storefront');
+              onNavigateSection('top');
+            }
           }}
           className="inline-flex items-center gap-3 font-display text-2xl sm:text-[26px] font-semibold tracking-[0.03em] text-[#522B14] hover:text-[#8C5A2B] transition-colors duration-200 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#B6824B] focus-visible:outline-offset-4"
         >
@@ -53,8 +59,13 @@ export function Header({
           <button
             type="button"
             onClick={() => {
-              onSelectView('storefront');
-              window.setTimeout(() => onNavigateSection('collection'), 30);
+              if (onOpenMainStorefront) {
+                onOpenMainStorefront();
+                onNavigateSection('collection');
+              } else {
+                onSelectView('storefront');
+                window.setTimeout(() => onNavigateSection('collection'), 60);
+              }
             }}
             className={`py-1 border-b transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
               activeView === 'storefront'
@@ -155,8 +166,12 @@ export function Header({
             <button
               type="button"
               onClick={() => {
-                onSelectView('storefront');
-                window.scrollTo({top: 0, behavior: 'smooth'});
+                if (onOpenMainStorefront) {
+                  onOpenMainStorefront();
+                } else {
+                  onSelectView('storefront');
+                  window.scrollTo({top: 0, behavior: 'smooth'});
+                }
               }}
               className="inline-flex items-center gap-2 min-h-[40px] px-5 py-2 text-sm font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#B6824B] focus-visible:outline-offset-2"
             >

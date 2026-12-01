@@ -101,13 +101,21 @@ function detectInitialBoutiqueSlug(resellers: ResellerAccount[]): string | null 
   if (
     cleanPath &&
     !cleanPath.includes('/') &&
-    !['index.html', 'assets', 'src'].includes(cleanPath)
+    !['index.html', 'assets', 'src'].includes(cleanPath) &&
+    resellers.some((r) => r.slug === cleanPath && r.status === 'active')
   ) {
     return cleanPath;
   }
 
   const params = new URLSearchParams(window.location.search);
-  return params.get('boutique');
+  const boutiqueParam = params.get('boutique');
+  if (
+    boutiqueParam &&
+    resellers.some((r) => r.slug === boutiqueParam && r.status === 'active')
+  ) {
+    return boutiqueParam;
+  }
+  return null;
 }
 
 function loadInitialState(): PersistedPlatformState {
@@ -246,6 +254,7 @@ export default function App() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup'>('signin');
   const [salonModalMode, setSalonModalMode] = useState<'consultation' | 'care' | null>(null);
+  const [pendingScrollSection, setPendingScrollSection] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const {user, profile, isPasswordRecovery} = useAuth();
 
@@ -316,7 +325,7 @@ export default function App() {
       (p) => p.active && p.approvalStatus !== 'pending' && p.approvalStatus !== 'rejected'
     );
     if (!activeBoutique) {
-      return activeCatalog.filter((p) => !p.isHeroSpotlight);
+      return activeCatalog;
     }
     const listingMap = new Map(
       activeBoutique.listings.map((l) => [l.productId, l.retailPrice])
@@ -405,14 +414,50 @@ export default function App() {
     window.history.replaceState({}, '', nextPath);
   };
 
+  const handleSelectView = (view: AppView) => {
+    if (view === 'storefront' && activeView !== 'storefront') {
+      updateBoutiqueUrl(null);
+    }
+    setActiveView(view);
+  };
+
+  const handleOpenMainStorefront = () => {
+    updateBoutiqueUrl(null);
+    setSelectedCategory('All');
+    setSelectedSubcategory('All');
+    setSearchQuery('');
+    setActiveView('storefront');
+    window.scrollTo({top: 0, behavior: 'smooth'});
+  };
+
+  useEffect(() => {
+    if (activeView === 'storefront' && pendingScrollSection) {
+      const target = pendingScrollSection;
+      setPendingScrollSection(null);
+      window.requestAnimationFrame(() => {
+        if (target === 'top') {
+          window.scrollTo({top: 0, behavior: 'smooth'});
+          return;
+        }
+        const el = document.getElementById(target);
+        if (el) {
+          el.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+      });
+    }
+  }, [activeView, pendingScrollSection]);
+
   const handleNavigateSection = (sectionId: string) => {
     if (sectionId === 'top') {
+      setPendingScrollSection('top');
       window.scrollTo({top: 0, behavior: 'smooth'});
       return;
     }
     const el = document.getElementById(sectionId);
     if (el) {
       el.scrollIntoView({behavior: 'smooth', block: 'start'});
+    } else {
+      setPendingScrollSection(sectionId);
     }
   };
 
@@ -981,7 +1026,16 @@ export default function App() {
   // Owner Admin handlers
   const handleAddWholesaleProduct = (product: JewelryPiece) => {
     setProducts((prev) => [product, ...prev]);
-    showToast(`Listed ${product.name} (All-in Base: ${formatCurrency(product.resellerBasePrice)})`);
+    setSelectedCategory('All');
+    setSelectedSubcategory('All');
+    setSearchQuery('');
+    setSortBy('featured');
+    if (activeBoutiqueSlug) {
+      updateBoutiqueUrl(null);
+    }
+    showToast(
+      `Published ${product.name} to ${BRAND_NAME} Collection (${formatCurrency(product.resellerBasePrice)} all-in)`
+    );
   };
 
   const handleUpdateProduct = (updated: JewelryPiece) => {
@@ -1522,7 +1576,8 @@ export default function App() {
         activeView={activeView}
         cartCount={totalBagCount}
         onOpenCart={() => setIsCartOpen(true)}
-        onSelectView={(view) => setActiveView(view)}
+        onSelectView={handleSelectView}
+        onOpenMainStorefront={handleOpenMainStorefront}
         onNavigateSection={handleNavigateSection}
         onOpenAuth={openAuthModal}
         isSignedIn={Boolean(user)}
@@ -1542,7 +1597,11 @@ export default function App() {
           <button
             key={tab.id}
             type="button"
-            onClick={() => setActiveView(tab.id)}
+            onClick={() =>
+              tab.id === 'storefront'
+                ? handleOpenMainStorefront()
+                : handleSelectView(tab.id)
+            }
             className={`flex-1 py-2 px-2 text-center border whitespace-nowrap ${
               activeView === tab.id
                 ? 'bg-[#FFFBF9] border-[#B6824B] text-[#522B14] font-medium'
@@ -1693,6 +1752,10 @@ export default function App() {
               updateBoutiqueUrl(slug);
               setActiveView('storefront');
               window.scrollTo({top: 0, behavior: 'smooth'});
+            }}
+            onViewCollection={() => {
+              handleOpenMainStorefront();
+              handleNavigateSection('collection');
             }}
             onSaveSettings={(nextSettings) => {
               window.localStorage.setItem('luxuraa_shipping_699_v1', 'applied');
@@ -1984,6 +2047,14 @@ export default function App() {
                     className="min-h-[42px] px-6 py-2 text-sm bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] transition-colors cursor-pointer"
                   >
                     Open Owner Admin
+                  </button>
+                ) : activeBoutique && storefrontPieces.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={handleOpenMainStorefront}
+                    className="min-h-[42px] px-6 py-2 text-sm bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] transition-colors cursor-pointer"
+                  >
+                    Browse Full {BRAND_NAME} Collection
                   </button>
                 ) : (
                   <button

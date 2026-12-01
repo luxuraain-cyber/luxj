@@ -122,6 +122,7 @@ export function ResellerPortal({
   const [calcProductId, setCalcProductId] = useState<string>('');
   const [calcTestSellingPrice, setCalcTestSellingPrice] = useState<string>('899');
   const [calcFeedback, setCalcFeedback] = useState<string>('');
+  const [showMarginCalculator, setShowMarginCalculator] = useState(false);
 
   // Inline store rename, profile & custom domain state
   const [editingStoreName, setEditingStoreName] = useState(false);
@@ -1179,10 +1180,36 @@ export function ResellerPortal({
               ))}
             </div>
 
-            {/* TAB 1: RESELLER STORE PRICING & MARKUP CALCULATOR */}
+            {/* TAB 1: SIMPLE 3-STEP RESELLER PRICING & ADD TO STORE */}
             {activeTab === 'store' && (
               <div className="space-y-6">
-                {/* Interactive Markup & Profit Calculator */}
+                {/* Clear 3-Step Rule Strip + Margin Calculator Toggle */}
+                <div className="bg-[#FFFBF9] border border-[#E4C8BC] px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="text-xs text-[#522B14] space-y-1">
+                    <p className="font-medium">
+                      Simple 3-Step Reselling: 1. Luxuraa Price already includes delivery &amp;
+                      packing → 2. Add Your Margin (+₹) → 3. Add to Your Store
+                    </p>
+                    <p className="text-[#78523B]">
+                      {settings.standardShippingFee > 0 && settings.freeShippingThreshold > 0
+                        ? `Customers get FREE Pan-India delivery on orders ${formatCurrency(settings.freeShippingThreshold)}+ (${formatCurrency(settings.standardShippingFee)} below ${formatCurrency(settings.freeShippingThreshold)}) — your margin is never reduced.`
+                        : 'Your profit goes straight to your bank every Monday after delivery.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowMarginCalculator((prev) => !prev)}
+                    className="inline-flex items-center gap-2 min-h-[38px] px-4 py-2 text-xs font-medium border border-[#DFC1B4] bg-[#FDF5F2] text-[#522B14] hover:border-[#8C5A2B] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Calculator className="w-3.5 h-3.5 text-[#8C5A2B]" aria-hidden="true" />
+                    <span>
+                      {showMarginCalculator ? 'Hide Margin Calculator' : 'Open Margin Calculator'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Collapsible Interactive Margin & Profit Calculator */}
+                {showMarginCalculator && (
                 <section
                   aria-label="Reseller Markup Calculator"
                   className="bg-[#FFFBF9] border border-[#B6824B] p-5 lg:p-6 space-y-5"
@@ -1192,18 +1219,15 @@ export function ResellerPortal({
                       <div className="flex items-center gap-2 text-[#8C5A2B]">
                         <Calculator className="w-4 h-4" aria-hidden="true" />
                         <span className="text-xs font-medium uppercase tracking-wider">
-                          Reseller Markup &amp; Profit Calculator
+                          Reseller Margin Calculator
                         </span>
                       </div>
                       <h2 className="mt-1 font-display text-2xl font-medium text-[#522B14]">
-                        Add Your Markup &amp; Set Your Selling Price
+                        Test Your Margin &amp; Save Selling Price
                       </h2>
                       <p className="text-xs text-[#78523B] mt-1">
-                        Luxuraa Price includes gift box &amp; packing — just enter your markup (+₹)
-                        or any selling price you want.{' '}
-                        {settings.standardShippingFee > 0 && settings.freeShippingThreshold > 0
-                          ? `Shoppers get FREE delivery on orders ${formatCurrency(settings.freeShippingThreshold)}+ (${formatCurrency(settings.standardShippingFee)} below ${formatCurrency(settings.freeShippingThreshold)}).`
-                          : ''}
+                        Luxuraa Price includes delivery &amp; packing — enter any margin (+₹) or
+                        selling price you want.
                       </p>
                     </div>
 
@@ -1248,7 +1272,7 @@ export function ResellerPortal({
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-3.5">
                           <span className="text-[11px] text-[#78523B] block">
-                            Luxuraa Price (All-In)
+                            Luxuraa Price (Inc. Deliv &amp; Pack)
                           </span>
                           <span className="mt-1 block font-display text-2xl font-medium text-[#522B14] tabular-nums">
                             {formatCurrency(calcOfficialPurchasePrice)}
@@ -1260,7 +1284,7 @@ export function ResellerPortal({
                             htmlFor="calc-markup-rupees"
                             className="text-[11px] text-[#78523B] block mb-1"
                           >
-                            Your Markup (+₹)
+                            Add Your Margin (+₹)
                           </label>
                           <input
                             id="calc-markup-rupees"
@@ -1286,7 +1310,7 @@ export function ResellerPortal({
                             htmlFor="calc-selling-price"
                             className="text-[11px] text-[#78523B] block mb-1"
                           >
-                            Your Selling Price (₹)
+                            Customer Selling Price (₹)
                           </label>
                           <input
                             id="calc-selling-price"
@@ -1460,6 +1484,7 @@ export function ResellerPortal({
                     </div>
                   </div>
                 </section>
+                )}
 
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div>
@@ -1467,8 +1492,8 @@ export function ResellerPortal({
                       Pick Jewellery for {activeReseller.boutiqueName}
                     </h2>
                     <p className="text-xs text-[#78523B] mt-1">
-                      Box &amp; packing included in every Luxuraa Price. Add your markup (+₹) or
-                      set your selling price and click “Add to My Store”.
+                      Delivery &amp; packing are already included in every Luxuraa Price. Enter your
+                      margin (+₹) or selling price and click “Add to My Store”.
                     </p>
                   </div>
 
@@ -1564,19 +1589,16 @@ export function ResellerPortal({
                               <div className="mt-2.5 space-y-1 text-xs text-[#6E4934] tabular-nums">
                                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                   <span>
-                                    Luxuraa Price (All-Inclusive):{' '}
+                                    Luxuraa Price (Inc. Delivery &amp; Packing):{' '}
                                     <strong className="text-[#522B14]">
                                       {formatCurrency(piece.resellerBasePrice)}
                                     </strong>
-                                  </span>
-                                  <span className="text-[11px] text-[#78523B]">
-                                    · box &amp; packing included
                                   </span>
                                 </div>
                                 {piece.price > piece.resellerBasePrice && (
                                   <div className="flex items-center gap-2 text-[11px] text-[#78523B]">
                                     <span>
-                                      Suggested Retail: {formatCurrency(piece.price)}
+                                      Luxuraa Collection Price: {formatCurrency(piece.price)}
                                     </span>
                                     <button
                                       type="button"
@@ -1588,7 +1610,7 @@ export function ResellerPortal({
                                       }
                                       className="text-[#8C5A2B] underline hover:text-[#522B14] cursor-pointer"
                                     >
-                                      Apply
+                                      Match
                                     </button>
                                   </div>
                                 )}
@@ -1603,7 +1625,7 @@ export function ResellerPortal({
                                   htmlFor={`markup-${piece.id}`}
                                   className="block text-[11px] text-[#78523B] mb-1"
                                 >
-                                  Your Markup (+₹)
+                                  Add Your Margin (+₹)
                                 </label>
                                 <input
                                   id={`markup-${piece.id}`}
@@ -1629,7 +1651,7 @@ export function ResellerPortal({
                                   htmlFor={`sell-${piece.id}`}
                                   className="block text-[11px] text-[#522B14] font-medium mb-1"
                                 >
-                                  Your Selling Price (₹)
+                                  Customer Selling Price (₹)
                                 </label>
                                 <input
                                   id={`sell-${piece.id}`}
@@ -1674,7 +1696,8 @@ export function ResellerPortal({
                                   setCalcProductId(piece.id);
                                   setCalcTestSellingPrice(String(parsedSelling));
                                   setCalcFeedback('');
-                                  window.scrollTo({top: 260, behavior: 'smooth'});
+                                  setShowMarginCalculator(true);
+                                  window.scrollTo({top: 240, behavior: 'smooth'});
                                 }}
                                 className="inline-flex items-center gap-1 text-[11px] font-medium text-[#8C5A2B] hover:text-[#522B14] cursor-pointer"
                               >
