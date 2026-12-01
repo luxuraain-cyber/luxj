@@ -56,7 +56,7 @@ export function SalonModal({mode, onClose}: SalonModalProps) {
             <p className="mt-1 text-sm text-[#78523B]">
               {mode === 'consultation'
                 ? 'One-on-one pairing guidance for bridal, gala, and heirloom travel suites.'
-                : 'Preserving your 3.0 µm 18K gold-vermeil pieces for years of radiance.'}
+                : 'Preserving your anti-tarnish artificial jewellery pieces for years of radiance.'}
             </p>
           </div>
           <button
@@ -94,8 +94,8 @@ export function SalonModal({mode, onClose}: SalonModalProps) {
                 03. Hypoallergenic Assurance
               </h3>
               <p className="mt-1.5">
-                All ear posts are crafted in solid 925 sterling silver plated in 18K gold, and all
-                recycled brass cores are independently certified 100% free of nickel, lead, and
+                All ear posts and bases are crafted in hypoallergenic skin-safe alloy with
+                anti-tarnish e-coating, independently certified 100% free of nickel, lead, and
                 cadmium.
               </p>
             </div>
@@ -221,7 +221,7 @@ export function SalonModal({mode, onClose}: SalonModalProps) {
                 rows={3}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Share dress neckline, preferred gold tone, or timeline..."
+                placeholder="Share dress neckline, preferred finish tone, or timeline..."
                 className="w-full px-3.5 py-2.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] placeholder:text-[#A48372] focus:outline-none focus:border-[#8C5A2B]"
               />
             </div>

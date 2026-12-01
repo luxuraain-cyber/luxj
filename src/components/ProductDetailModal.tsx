@@ -1,7 +1,7 @@
 import {useEffect, useState} from 'react';
 import {Check, Heart, ZoomIn, ZoomOut, X} from 'lucide-react';
 import type {FinishName, JewelryPiece, PlatformSettings, ProductVariantRow} from '../types';
-import {BRAND_NAME, STANDARD_FINISHES} from '../data/catalog';
+import {BRAND_NAME} from '../data/catalog';
 import {formatCurrency} from '../utils/finance';
 import {ResilientImage} from './ResilientImage';
 
@@ -28,7 +28,7 @@ export function ProductDetailModal({
   onAddToCart,
   onToggleSave,
 }: ProductDetailModalProps) {
-  const [selectedFinish, setSelectedFinish] = useState<FinishName>('18K Champagne Gold');
+  const [selectedFinish, setSelectedFinish] = useState<FinishName>('Standard');
   const [selectedSize, setSelectedSize] = useState<string>('');
   const [selectedVariantId, setSelectedVariantId] = useState<string>('');
   const [engravingNote, setEngravingNote] = useState('');
@@ -38,10 +38,10 @@ export function ProductDetailModal({
 
   useEffect(() => {
     if (!piece) return;
-    const safeFinishes = piece.finishes.length > 0 ? piece.finishes : STANDARD_FINISHES;
+    const safeFinishes = piece.finishes ?? [];
     const safeSizes = piece.sizes.length > 0 ? piece.sizes : ['One Size'];
     const firstVariant = piece.variants?.[0];
-    setSelectedFinish(firstVariant?.finish ?? safeFinishes[0].name);
+    setSelectedFinish(firstVariant?.finish ?? safeFinishes[0]?.name ?? 'Standard');
     setSelectedSize(firstVariant?.size ?? safeSizes[0]);
     setSelectedVariantId(firstVariant?.id ?? '');
     setEngravingNote('');
@@ -61,16 +61,12 @@ export function ProductDetailModal({
 
   if (!piece) return null;
 
-  const safeFinishes = piece.finishes.length > 0 ? piece.finishes : STANDARD_FINISHES;
+  const safeFinishes = piece.finishes ?? [];
   const safeSizes = piece.sizes.length > 0 ? piece.sizes : ['One Size'];
   const activeVariant: ProductVariantRow | undefined = piece.variants?.find(
     (v) => v.id === selectedVariantId
   );
-  const activeFinishObj =
-    safeFinishes.find((f) => f.name === selectedFinish) ?? safeFinishes[0];
-  const computedPrice = activeVariant
-    ? piece.price + activeVariant.priceDelta
-    : piece.price + activeFinishObj.priceDelta;
+  const computedPrice = activeVariant ? piece.price + activeVariant.priceDelta : piece.price;
 
   const handleAcquire = () => {
     onAddToCart(
@@ -171,7 +167,7 @@ export function ProductDetailModal({
                       : 'border-transparent text-[#78523B] hover:text-[#522B14]'
                   }`}
                 >
-                  Gemological & Plating Specs
+                  Material &amp; Craft Specs
                 </button>
                 <button
                   type="button"
@@ -203,9 +199,9 @@ export function ProductDetailModal({
               ) : (
                 <div className="mt-5 space-y-3 text-sm leading-relaxed text-[#6E4934]">
                   <p>
-                    Every {BRAND_NAME} creation is electroplated with at least 3.0 microns of
-                    genuine 18K gold over nickel-free recycled brass, then sealed with a clear
-                    anti-tarnish e-coating.
+                    Every {BRAND_NAME} creation is crafted in hypoallergenic brass alloy with an
+                    anti-tarnish electroplated finish, then sealed with a protective clear
+                    e-coating.
                   </p>
                   <p>
                     Wipe gently after wear with the included chamois cloth and store inside your
@@ -295,37 +291,39 @@ export function ProductDetailModal({
               </div>
             ) : (
               <>
-                {/* Finish Selector */}
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-[#78523B]">Plating Finish</span>
-                    <span className="text-[#522B14] font-medium">{selectedFinish}</span>
+                {/* Finish Selector (only shown when product specifies finishes) */}
+                {safeFinishes.length > 0 && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[#78523B]">Plating Finish</span>
+                      <span className="text-[#522B14] font-medium">{selectedFinish}</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {safeFinishes.map((finish) => {
+                        const isActive = finish.name === selectedFinish;
+                        return (
+                          <button
+                            key={finish.name}
+                            type="button"
+                            onClick={() => setSelectedFinish(finish.name)}
+                            className={`flex items-center gap-2.5 min-h-[42px] px-3 py-2 text-left text-xs border transition-colors cursor-pointer ${
+                              isActive
+                                ? 'border-[#8C5A2B] bg-[#F8E6DF] text-[#522B14] font-medium'
+                                : 'border-[#E4C8BC] bg-[#FFFDFC] text-[#78523B] hover:border-[#B6824B] hover:text-[#522B14]'
+                            }`}
+                          >
+                            <span
+                              className="w-3.5 h-3.5 rounded-full shrink-0 border border-[#522B14]/25"
+                              style={{backgroundColor: finish.swatchHex}}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{finish.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    {safeFinishes.map((finish) => {
-                      const isActive = finish.name === selectedFinish;
-                      return (
-                        <button
-                          key={finish.name}
-                          type="button"
-                          onClick={() => setSelectedFinish(finish.name)}
-                          className={`flex items-center gap-2.5 min-h-[42px] px-3 py-2 text-left text-xs border transition-colors cursor-pointer ${
-                            isActive
-                              ? 'border-[#8C5A2B] bg-[#F8E6DF] text-[#522B14] font-medium'
-                              : 'border-[#E4C8BC] bg-[#FFFDFC] text-[#78523B] hover:border-[#B6824B] hover:text-[#522B14]'
-                          }`}
-                        >
-                          <span
-                            className="w-3.5 h-3.5 rounded-full shrink-0 border border-[#522B14]/25"
-                            style={{backgroundColor: finish.swatchHex}}
-                            aria-hidden="true"
-                          />
-                          <span className="truncate">{finish.name.replace('18K ', '')}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                )}
 
                 {/* Size Selector */}
                 <div className="space-y-3">

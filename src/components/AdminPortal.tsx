@@ -1,12 +1,14 @@
 import {useMemo, useState, type ChangeEvent, type FormEvent} from 'react';
 import {
   AlertTriangle,
+  Bell,
   Calculator,
   Check,
   CheckCircle2,
   Download,
   ExternalLink,
   Factory,
+  Image as ImageIcon,
   Landmark,
   PackageCheck,
   Pencil,
@@ -39,7 +41,7 @@ import type {
   SupplierSettlement,
   WithdrawalRequest,
 } from '../types';
-import {BRAND_NAME, STANDARD_FINISHES, STUDIO_IMAGE_PRESETS} from '../data/catalog';
+import {BRAND_NAME, STANDARD_FINISHES} from '../data/catalog';
 import {
   calculateLuxuraaPricing,
   calculateResellerStoreMetrics,
@@ -149,6 +151,7 @@ interface AdminPortalProps {
   onRequestWithdrawal: (reseller: ResellerAccount, amount: number) => void;
   onPreviewBoutique: (slug: string) => void;
   onViewCollection?: () => void;
+  onNotifyResellers?: (productId: string) => void;
   onSaveSettings: (settings: PlatformSettings) => void;
   taxonomy: CatalogTaxonomy;
   onUpdateTaxonomy: (taxonomy: CatalogTaxonomy) => void;
@@ -204,6 +207,7 @@ export function AdminPortal({
   onRequestWithdrawal,
   onPreviewBoutique,
   onViewCollection,
+  onNotifyResellers,
   onSaveSettings,
   taxonomy,
   onUpdateTaxonomy,
@@ -263,16 +267,14 @@ export function AdminPortal({
   const [newSubtitle, setNewSubtitle] = useState('');
   const [newDescription, setNewDescription] = useState('');
   const [newEditionNote, setNewEditionNote] = useState('');
-  const [newImage, setNewImage] = useState(STUDIO_IMAGE_PRESETS[0].url);
+  const [newImage, setNewImage] = useState('');
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
   const [uploadedFileName, setUploadedFileName] = useState('');
   const [imageFitMode, setImageFitMode] = useState<SquareImageFitMode>('crop');
   const [isUploadingImage, setIsUploadingImage] = useState(false);
 
-  // Variants state
-  const [selectedFinishes, setSelectedFinishes] = useState<FinishName[]>(
-    STANDARD_FINISHES.map((f) => f.name)
-  );
+  // Variants state (Finishes start unselected — optional toggle)
+  const [selectedFinishes, setSelectedFinishes] = useState<FinishName[]>([]);
   const [newSizeLabel, setNewSizeLabel] = useState('Dimension');
   const [selectedSizes, setSelectedSizes] = useState<string[]>(['One Size']);
   const [customSizeInput, setCustomSizeInput] = useState('');
@@ -536,11 +538,11 @@ export function AdminPortal({
     setNewSubtitle('');
     setNewDescription('');
     setNewEditionNote('');
-    setNewImage(STUDIO_IMAGE_PRESETS[0].url);
+    setNewImage('');
     setUploadedImageUrl(null);
     setUploadedFileName('');
     setIsUploadingImage(false);
-    setSelectedFinishes(STANDARD_FINISHES.map((f) => f.name));
+    setSelectedFinishes([]);
     setNewSizeLabel('Dimension');
     setSelectedSizes(['One Size']);
     setCustomSizeInput('');
@@ -589,22 +591,11 @@ export function AdminPortal({
     setNewDescription(product.description || '');
     setNewEditionNote(product.editionNote || '');
 
-    const matchingPreset = STUDIO_IMAGE_PRESETS.find((img) => img.url === product.image);
-    if (matchingPreset) {
-      setNewImage(matchingPreset.url);
-      setUploadedImageUrl(null);
-      setUploadedFileName('');
-    } else {
-      setNewImage(STUDIO_IMAGE_PRESETS[0].url);
-      setUploadedImageUrl(product.image);
-      setUploadedFileName('Saved 800×800 image');
-    }
+    setNewImage(product.image || '');
+    setUploadedImageUrl(product.image || null);
+    setUploadedFileName(product.image ? 'Saved 800×800 image' : '');
 
-    setSelectedFinishes(
-      product.finishes.length > 0
-        ? product.finishes.map((f) => f.name)
-        : STANDARD_FINISHES.map((f) => f.name)
-    );
+    setSelectedFinishes(product.finishes.map((f) => f.name));
     setNewSizeLabel(product.sizeLabel || 'Dimension');
     setSelectedSizes(product.sizes.length > 0 ? product.sizes : ['One Size']);
     setCustomSizeInput('');
@@ -729,12 +720,9 @@ export function AdminPortal({
   };
 
   const handleToggleFinish = (finish: FinishName) => {
-    setSelectedFinishes((prev) => {
-      if (prev.includes(finish)) {
-        return prev.length > 1 ? prev.filter((f) => f !== finish) : prev;
-      }
-      return [...prev, finish];
-    });
+    setSelectedFinishes((prev) =>
+      prev.includes(finish) ? prev.filter((f) => f !== finish) : [...prev, finish]
+    );
   };
 
   const handleToggleSizeValue = (val: string) => {
@@ -768,36 +756,41 @@ export function AdminPortal({
 
   const handleGenerateVariants = () => {
     const baseSku = (newSku.trim() || 'LX-SKU').toUpperCase();
-    const finishesToUse =
-      selectedFinishes.length > 0 ? selectedFinishes : [STANDARD_FINISHES[0].name];
+    const finishesToUse: Array<FinishName | undefined> =
+      selectedFinishes.length > 0 ? selectedFinishes : [undefined];
     const sizesToUse = selectedSizes.length > 0 ? selectedSizes : ['One Size'];
     const defaultStock = Math.max(1, Number(newStock) || 10);
 
     const rows: ProductVariantRow[] = [];
     finishesToUse.forEach((finish) => {
-      const finishMeta = STANDARD_FINISHES.find((f) => f.name === finish);
-      const shortFinish = finish.replace('18K ', '');
+      const shortFinish = finish ?? '';
       const skuFinishCode = shortFinish
-        .split(' ')
-        .map((w) => w[0])
-        .join('')
-        .toUpperCase();
+        ? shortFinish
+            .split(' ')
+            .map((w) => w[0])
+            .join('')
+            .toUpperCase()
+        : '';
 
       sizesToUse.forEach((size) => {
         const skuSizeCode = size.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6);
+        const skuSuffix = [skuFinishCode, skuSizeCode].filter(Boolean).join('-');
+        const label = shortFinish
+          ? sizesToUse.length === 1 && size === 'One Size'
+            ? shortFinish
+            : `${shortFinish} · ${size}`
+          : size;
         rows.push({
           id: `var-${Date.now()}-${rows.length}-${Math.random().toString(36).slice(2, 6)}`,
-          sku: `${baseSku}-${skuFinishCode}${skuSizeCode ? `-${skuSizeCode}` : ''}`,
-          label: sizesToUse.length === 1 && size === 'One Size'
-            ? shortFinish
-            : `${shortFinish} · ${size}`,
+          sku: skuSuffix ? `${baseSku}-${skuSuffix}` : baseSku,
+          label,
           finish,
           size,
           options: {
-            Finish: finish,
+            ...(finish ? {Finish: finish} : {}),
             [newSizeLabel.trim() || 'Size']: size,
           },
-          priceDelta: finishMeta?.priceDelta ?? 0,
+          priceDelta: 0,
           stockCount: defaultStock,
         });
       });
@@ -808,17 +801,20 @@ export function AdminPortal({
 
   const handleAddEmptyVariantRow = () => {
     const baseSku = (newSku.trim() || 'LX-SKU').toUpperCase();
-    const defaultFinish = selectedFinishes[0] ?? STANDARD_FINISHES[0].name;
+    const defaultFinish = selectedFinishes[0];
     const defaultSize = selectedSizes[0] ?? 'One Size';
     setVariantRows((prev) => [
       ...prev,
       {
         id: `var-${Date.now()}-${prev.length}`,
         sku: `${baseSku}-V${prev.length + 1}`,
-        label: `${defaultFinish.replace('18K ', '')} · ${defaultSize}`,
+        label: defaultFinish ? `${defaultFinish} · ${defaultSize}` : defaultSize,
         finish: defaultFinish,
         size: defaultSize,
-        options: {Finish: defaultFinish, [newSizeLabel.trim() || 'Size']: defaultSize},
+        options: {
+          ...(defaultFinish ? {Finish: defaultFinish} : {}),
+          [newSizeLabel.trim() || 'Size']: defaultSize,
+        },
         priceDelta: 0,
         stockCount: Math.max(1, Number(newStock) || 10),
       },
@@ -907,9 +903,11 @@ export function AdminPortal({
       rawCost > 0 ? roundCurrency((Math.max(0, netProfit) / rawCost) * 100) : 0;
 
     const resolvedImage = uploadedImageUrl || newImage;
-    const chosenFinishes = STANDARD_FINISHES.filter((f) => selectedFinishes.includes(f.name));
-    const effectiveFinishes =
-      chosenFinishes.length > 0 ? chosenFinishes : [STANDARD_FINISHES[0]];
+    if (!resolvedImage) {
+      setAddError('Please upload a jewellery photo (1:1 · 800×800).');
+      return;
+    }
+    const effectiveFinishes = STANDARD_FINISHES.filter((f) => selectedFinishes.includes(f.name));
     const effectiveSizes = selectedSizes.length > 0 ? selectedSizes : ['One Size'];
 
     const cleanedAttributes: Record<string, string> = {};
@@ -947,7 +945,7 @@ export function AdminPortal({
       attributes: Object.keys(cleanedAttributes).length > 0 ? cleanedAttributes : undefined,
       variants: variantRows.length > 0 ? variantRows : undefined,
       subtitle:
-        newSubtitle.trim() || `18K gold-vermeil creation listed on ${BRAND_NAME}`,
+        newSubtitle.trim() || `Anti-tarnish artificial creation listed on ${BRAND_NAME}`,
       price: roundCurrency(
         Number.isFinite(suggestedRetail) && suggestedRetail > 0
           ? Math.max(suggestedRetail, basePrice)
@@ -958,7 +956,6 @@ export function AdminPortal({
       active: existingEditing ? existingEditing.active : true,
       approvalStatus: existingEditing?.approvalStatus,
       submittedAt: existingEditing?.submittedAt,
-      isHeroSpotlight: existingEditing?.isHeroSpotlight,
       image: resolvedImage,
       imageAlt: `${newName.trim()} studio photograph`,
       availability:
@@ -970,7 +967,7 @@ export function AdminPortal({
       editionNote: newEditionNote.trim() || undefined,
       description:
         newDescription.trim() ||
-        `Curated jewellery listed by ${BRAND_NAME} Admin, plated in 3.0 microns of 18K gold vermeil over hypoallergenic recycled brass, packed in our signature blush velvet box.`,
+        `Curated artificial jewellery listed by ${BRAND_NAME} Admin, crafted in hypoallergenic brass alloy with an anti-tarnish finish, packed in our signature blush velvet box.`,
       finishes: effectiveFinishes,
       sizes: effectiveSizes,
       sizeLabel: newSizeLabel.trim() || (newCategory === 'Rings' ? 'Ring Size (US)' : 'Dimension'),
@@ -2399,6 +2396,17 @@ export function AdminPortal({
                                     Save
                                   </button>
                                 )}
+                                {onNotifyResellers && p.active && p.approvalStatus !== 'pending' && p.approvalStatus !== 'rejected' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onNotifyResellers(p.id)}
+                                    title="Send new jewellery alert to all resellers"
+                                    className="inline-flex items-center gap-1 min-h-[30px] px-2.5 py-1 text-xs font-medium border border-[#DFC1B4] bg-[#FFFDFC] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer"
+                                  >
+                                    <Bell className="w-3 h-3 text-[#8C5A2B]" />
+                                    <span>Notify</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => openEditProductModal(p)}
@@ -3360,64 +3368,35 @@ export function AdminPortal({
                 </div>
               </div>
 
-              {/* 3. Studio Preset & Image Upload */}
+              {/* 3. Jewellery Photo Upload + Homepage Display Toggle */}
               <div className="space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label htmlFor="wh-img" className="block text-xs text-[#78523B] mb-1">
-                      Studio Photograph Preset
-                    </label>
-                    <select
-                      id="wh-img"
-                      value={newImage}
-                      onChange={(e) => {
-                        setNewImage(e.target.value);
-                        setUploadedImageUrl(null);
-                        setUploadedFileName('');
-                      }}
-                      className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
-                    >
-                      {STUDIO_IMAGE_PRESETS.map((img) => (
-                        <option key={img.url} value={img.url}>
-                          {img.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label htmlFor="wh-edition" className="block text-xs text-[#78523B] mb-1">
-                      Edition Badge (Optional)
-                    </label>
-                    <input
-                      id="wh-edition"
-                      type="text"
-                      value={newEditionNote}
-                      onChange={(e) => setNewEditionNote(e.target.value)}
-                      placeholder="e.g. Signature Edition"
-                      className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
-                    />
-                  </div>
-                </div>
-
-                {/* Upload Jewellery Photograph + Live 1:1 800x800 Preview */}
                 <div className="flex flex-col sm:flex-row sm:items-center gap-4 p-3.5 bg-[#FDF5F2] border border-[#E4C8BC]">
-                  <div className="w-24 aspect-square shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#DFC1B4]">
-                    <ResilientImage
-                      key={uploadedImageUrl || newImage}
-                      src={uploadedImageUrl || newImage}
-                      alt={newName.trim() || 'Jewellery preview'}
-                      title={newName.trim() || BRAND_NAME}
-                      className="w-full h-full object-cover"
-                    />
+                  <div className="w-24 aspect-square shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#DFC1B4] flex items-center justify-center">
+                    {uploadedImageUrl || newImage ? (
+                      <ResilientImage
+                        key={uploadedImageUrl || newImage}
+                        src={uploadedImageUrl || newImage}
+                        alt={newName.trim() || 'Jewellery preview'}
+                        title={newName.trim() || BRAND_NAME}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex flex-col items-center justify-center text-center px-2 text-[#8C5A2B]">
+                        <ImageIcon className="w-6 h-6 mb-1 opacity-75" />
+                        <span className="text-[10px] leading-tight">No Photo</span>
+                      </div>
+                    )}
                   </div>
                   <div className="flex-1 min-w-0 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-xs font-medium text-[#522B14]">
-                        Upload Jewellery Photo (1:1 · 800 × 800 px)
+                        Upload Jewellery Photo (1:1 · 800 × 800 px) *
                       </p>
-                      <span className="text-[11px] text-[#8C5A2B] font-medium">
-                        {uploadedImageUrl ? '800×800 Square Ready' : 'Using 1:1 studio preset'}
-                      </span>
+                      {(uploadedImageUrl || newImage) && (
+                        <span className="text-[11px] text-[#8C5A2B] font-medium">
+                          800×800 Square Ready
+                        </span>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
@@ -3458,10 +3437,11 @@ export function AdminPortal({
                           className="sr-only"
                         />
                       </label>
-                      {uploadedImageUrl && (
+                      {(uploadedImageUrl || newImage) && (
                         <button
                           type="button"
                           onClick={() => {
+                            setNewImage('');
                             setUploadedImageUrl(null);
                             setUploadedFileName('');
                           }}
@@ -3471,10 +3451,6 @@ export function AdminPortal({
                         </button>
                       )}
                     </div>
-                    <p className="text-[11px] text-[#78523B]">
-                      Automatically formatted to exact 1:1 (800 × 800 px) for crisp square storefront
-                      cards.
-                    </p>
                   </div>
                 </div>
               </div>
@@ -3490,7 +3466,7 @@ export function AdminPortal({
                     type="text"
                     value={newSubtitle}
                     onChange={(e) => setNewSubtitle(e.target.value)}
-                    placeholder="3.0 µm 18K gold vermeil with hand-set AAA zirconia"
+                    placeholder="Anti-tarnish finish with hand-set AAA zirconia"
                     className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
                   />
                 </div>
@@ -3540,7 +3516,20 @@ export function AdminPortal({
                 </div>
 
                 <div className="space-y-2">
-                  <span className="block text-[11px] text-[#78523B]">Plating Finishes</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="block text-[11px] text-[#78523B]">
+                      Plating Finishes (Optional — click to select or unclick)
+                    </span>
+                    {selectedFinishes.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedFinishes([])}
+                        className="text-[11px] text-[#8C5A2B] underline hover:text-[#522B14] cursor-pointer"
+                      >
+                        Clear Finishes
+                      </button>
+                    )}
+                  </div>
                   <div className="flex flex-wrap gap-2">
                     {STANDARD_FINISHES.map((fin) => {
                       const active = selectedFinishes.includes(fin.name);
@@ -3552,7 +3541,7 @@ export function AdminPortal({
                           className={`inline-flex items-center gap-2 min-h-[34px] px-3 py-1 text-xs border cursor-pointer ${
                             active
                               ? 'border-[#8C5A2B] bg-[#F8E6DF] text-[#522B14] font-medium'
-                              : 'border-[#DFC1B4] bg-[#FFFDFC] text-[#78523B]'
+                              : 'border-[#DFC1B4] bg-[#FFFDFC] text-[#78523B] hover:border-[#8C5A2B]'
                           }`}
                         >
                           <span
@@ -3730,10 +3719,10 @@ export function AdminPortal({
                 )}
               </div>
 
-              {/* 6. Attributes (Gemological & Material Specs) */}
+              {/* 6. Attributes (Material & Craft Specs) */}
               <div className="bg-[#FDF5F2] border border-[#E4C8BC] p-4 space-y-3">
                 <p className="text-xs font-medium text-[#522B14]">
-                  Product Attributes (Shown in Gemological &amp; Plating Specs)
+                  Product Attributes (Shown in Material &amp; Craft Specs)
                 </p>
                 <div className="space-y-2">
                   {productAttributes.map((attr, idx) => {
@@ -3892,12 +3881,12 @@ export function AdminPortal({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-start">
-                  <div>
+                  <div className="flex flex-col">
                     <label
                       htmlFor="wh-all-in"
-                      className="block text-xs font-medium text-[#522B14] mb-1"
+                      className="block text-xs font-medium text-[#522B14] leading-tight mb-1.5 whitespace-nowrap"
                     >
-                      Luxuraa Price (Inc. Delivery &amp; Packing) ₹ *
+                      Luxuraa Price (₹) *
                     </label>
                     <input
                       id="wh-all-in"
@@ -3908,13 +3897,19 @@ export function AdminPortal({
                       value={newAllInclusivePrice}
                       onChange={(e) => setNewAllInclusivePrice(e.target.value)}
                       placeholder="e.g. 580"
-                      className="w-full min-h-[42px] px-3 py-1.5 text-base font-semibold bg-[#FFFDFC] border border-[#B6824B] text-[#522B14] tabular-nums focus:outline-none focus:border-[#5A3118]"
+                      className="w-full h-[42px] px-3 text-sm font-semibold bg-[#FFFDFC] border border-[#B6824B] text-[#522B14] tabular-nums focus:outline-none focus:border-[#5A3118]"
                     />
+                    <p className="mt-1.5 text-[11px] text-[#78523B]">
+                      Includes delivery &amp; packing.
+                    </p>
                   </div>
 
-                  <div>
-                    <label htmlFor="wh-retail" className="block text-xs text-[#78523B] mb-1">
-                      Luxuraa Collection Price (₹, optional)
+                  <div className="flex flex-col">
+                    <label
+                      htmlFor="wh-retail"
+                      className="block text-xs text-[#78523B] leading-tight mb-1.5 whitespace-nowrap"
+                    >
+                      Collection Price (₹, optional)
                     </label>
                     <input
                       id="wh-retail"
@@ -3924,19 +3919,22 @@ export function AdminPortal({
                       placeholder={`Same as ₹${computedNewBasePrice || 580}`}
                       value={newSuggestedRetail}
                       onChange={(e) => setNewSuggestedRetail(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
+                      className="w-full h-[42px] px-3 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums focus:outline-none focus:border-[#8C5A2B]"
                     />
-                    <p className="mt-1 text-[11px] text-[#78523B]">
-                      Leave blank to show {formatCurrency(computedNewBasePrice)} on Collection.
+                    <p className="mt-1.5 text-[11px] text-[#78523B]">
+                      Defaults to {formatCurrency(computedNewBasePrice)} if blank.
                     </p>
                   </div>
 
-                  <div>
-                    <label htmlFor="wh-stock" className="block text-xs text-[#78523B] mb-1">
+                  <div className="flex flex-col">
+                    <label
+                      htmlFor="wh-stock"
+                      className="block text-xs text-[#78523B] leading-tight mb-1.5 whitespace-nowrap"
+                    >
                       {variantRows.length > 0 ? 'Variant Stock Sum' : 'Stock Quantity'}
                     </label>
                     {variantRows.length > 0 ? (
-                      <div className="min-h-[42px] px-3 flex items-center bg-[#FFFBF9] border border-[#DFC1B4] text-sm font-medium text-[#522B14] tabular-nums">
+                      <div className="w-full h-[42px] px-3 flex items-center bg-[#FFFBF9] border border-[#DFC1B4] text-sm font-medium text-[#522B14] tabular-nums">
                         {variantRows.reduce(
                           (sum, v) => sum + Math.max(0, Number(v.stockCount) || 0),
                           0
@@ -3949,9 +3947,12 @@ export function AdminPortal({
                         min={0}
                         value={newStock}
                         onChange={(e) => setNewStock(e.target.value)}
-                        className="w-full min-h-[42px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums"
+                        className="w-full h-[42px] px-3 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] tabular-nums focus:outline-none focus:border-[#8C5A2B]"
                       />
                     )}
+                    <p className="mt-1.5 text-[11px] text-[#78523B]">
+                      {variantRows.length > 0 ? 'Auto-summed from variants.' : 'Ready to ship units.'}
+                    </p>
                   </div>
                 </div>
 
@@ -4074,25 +4075,39 @@ export function AdminPortal({
                 </div>
               </div>
 
-              <div className="flex justify-end gap-3 pt-2 border-t border-[#EFE0D8]">
-                <button
-                  type="button"
-                  onClick={() => setIsAddModalOpen(false)}
-                  className="min-h-[42px] px-5 py-2 text-xs text-[#78523B] hover:text-[#522B14] cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isUploadingImage}
-                  className="min-h-[42px] px-6 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  {isUploadingImage
-                    ? 'Formatting 800×800 Photo...'
-                    : editingProductId
-                      ? 'Save Product Changes'
-                      : 'Publish Jewellery Piece'}
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#EFE0D8]">
+                {!editingProductId ? (
+                  <p className="text-[11px] text-[#78523B] flex items-center gap-1.5">
+                    <Bell className="w-3.5 h-3.5 text-[#8C5A2B] shrink-0" />
+                    <span>
+                      All {resellers.filter((r) => r.status !== 'rejected').length} reseller
+                      {resellers.filter((r) => r.status !== 'rejected').length === 1 ? '' : 's'}{' '}
+                      will be notified automatically when published.
+                    </span>
+                  </p>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsAddModalOpen(false)}
+                    className="min-h-[42px] px-5 py-2 text-xs text-[#78523B] hover:text-[#522B14] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isUploadingImage}
+                    className="min-h-[42px] px-6 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {isUploadingImage
+                      ? 'Formatting 800×800 Photo...'
+                      : editingProductId
+                        ? 'Save Product Changes'
+                        : 'Publish & Notify Resellers'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -4221,7 +4236,7 @@ export function AdminPortal({
                     type="text"
                     value={csTagline}
                     onChange={(e) => setCsTagline(e.target.value)}
-                    placeholder="Curated 18K gold-vermeil jewellery"
+                    placeholder="Curated artificial & bridal jewellery"
                     className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
                   />
                 </div>
@@ -4540,7 +4555,7 @@ export function AdminPortal({
                     type="text"
                     value={msTagline}
                     onChange={(e) => setMsTagline(e.target.value)}
-                    placeholder="Curated 18K gold-vermeil jewellery"
+                    placeholder="Curated artificial & bridal jewellery"
                     className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
                   />
                 </div>

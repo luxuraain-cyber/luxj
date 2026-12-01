@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {BRAND_NAME} from '../data/catalog';
 
 interface ResilientImageProps {
@@ -17,6 +17,10 @@ export function ResilientImage({
   loading = 'lazy',
 }: ResilientImageProps) {
   const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    setHasError(false);
+  }, [src]);
 
   if (hasError) {
     return (
@@ -57,6 +61,7 @@ export function ResilientImage({
       src={src}
       alt={alt}
       loading={loading}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setHasError(true)}
       className={className}

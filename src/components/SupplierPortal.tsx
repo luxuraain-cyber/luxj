@@ -285,7 +285,7 @@ export function SupplierPortal({
       category: prodCategory,
       subtitle:
         prodSubtitle.trim() ||
-        `Direct ${activeSupplier.businessType} batch · 18K gold vermeil`,
+        `Direct ${activeSupplier.businessType} batch · Anti-tarnish artificial finish`,
       price: Math.round(wholesalePrice * 2.1),
       resellerBasePrice: wholesalePrice,
       stockCount: Math.max(1, stock || 20),
@@ -305,7 +305,7 @@ export function SupplierPortal({
             : ['One Size'],
       sizeLabel: prodCategory === 'Rings' ? 'Ring Size' : 'Dimension',
       specs: [
-        {label: 'Gold Plating', value: '3.0 µm 18K Gold Vermeil'},
+        {label: 'Plating & Finish', value: 'Anti-Tarnish Electroplated'},
         {label: 'Supply Source', value: `Verified Indian ${activeSupplier.businessType}`},
         {label: 'Fulfillment', value: `Packed & Shipped by ${BRAND_NAME} (Prepaid Only)`},
       ],
@@ -911,7 +911,7 @@ export function SupplierPortal({
                           type="text"
                           value={prodSubtitle}
                           onChange={(e) => setProdSubtitle(e.target.value)}
-                          placeholder="3.0 µm 18K gold vermeil over brass · hand-set AAA stones"
+                          placeholder="Anti-tarnish finish over brass alloy · hand-set AAA stones"
                           className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
                         />
                       </div>

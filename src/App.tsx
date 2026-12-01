@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useState} from 'react';
+import {Suspense, lazy, useEffect, useMemo, useState} from 'react';
 import {ArrowRight, Heart, Search, X} from 'lucide-react';
 import {
   BRAND_LOGO,
@@ -14,7 +14,6 @@ import {
   INITIAL_SUPPLIERS,
   INITIAL_SUPPLIER_SETTLEMENTS,
   INITIAL_WITHDRAWALS,
-  STANDARD_FINISHES,
 } from './data/catalog';
 import type {
   AppView,
@@ -32,6 +31,7 @@ import type {
   PlatformOrder,
   PlatformSettings,
   ResellerAccount,
+  ResellerNotification,
   SupplierAccount,
   SupplierBusinessType,
   SupplierSettlement,
@@ -45,21 +45,50 @@ import {
   hasCompleteBankDetails,
   roundCurrency,
 } from './utils/finance';
+import {
+  RESELLER_ALERT_CHANNEL,
+  buildNewProductNotification,
+  dispatchResellerProductNotification,
+} from './utils/notifications';
 import {Header} from './components/Header';
 import {ResilientImage} from './components/ResilientImage';
-import {ProductDetailModal} from './components/ProductDetailModal';
-import {CartDrawer} from './components/CartDrawer';
-import {VaultDrawer} from './components/VaultDrawer';
-import {SalonModal} from './components/SalonModal';
-import {ResellerPortal} from './components/ResellerPortal';
-import {SupplierPortal} from './components/SupplierPortal';
-import {AdminPortal} from './components/AdminPortal';
-import {TrackAndClaimModal} from './components/TrackAndClaimModal';
-import {AuthModal} from './components/AuthModal';
-import {ProtectedPortalGate} from './components/ProtectedPortalGate';
+import {OfflineIndicator, PWAInstallBanner} from './components/PWAInstallPrompt';
 import {useAuth} from './context/AuthContext';
 
+const ProductDetailModal = lazy(() =>
+  import('./components/ProductDetailModal').then((m) => ({default: m.ProductDetailModal}))
+);
+const CartDrawer = lazy(() =>
+  import('./components/CartDrawer').then((m) => ({default: m.CartDrawer}))
+);
+const VaultDrawer = lazy(() =>
+  import('./components/VaultDrawer').then((m) => ({default: m.VaultDrawer}))
+);
+const SalonModal = lazy(() =>
+  import('./components/SalonModal').then((m) => ({default: m.SalonModal}))
+);
+const ResellerPortal = lazy(() =>
+  import('./components/ResellerPortal').then((m) => ({default: m.ResellerPortal}))
+);
+const SupplierPortal = lazy(() =>
+  import('./components/SupplierPortal').then((m) => ({default: m.SupplierPortal}))
+);
+const AdminPortal = lazy(() =>
+  import('./components/AdminPortal').then((m) => ({default: m.AdminPortal}))
+);
+const TrackAndClaimModal = lazy(() =>
+  import('./components/TrackAndClaimModal').then((m) => ({default: m.TrackAndClaimModal}))
+);
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({default: m.AuthModal}))
+);
+const ProtectedPortalGate = lazy(() =>
+  import('./components/ProtectedPortalGate').then((m) => ({default: m.ProtectedPortalGate}))
+);
+
 const STORAGE_KEY = 'luxuraa_jewellery_platform_clean_v10';
+const CART_STORAGE_KEY = 'luxuraa_cart_v1';
+const VAULT_STORAGE_KEY = 'luxuraa_vault_v1';
 
 type SortOption = 'featured' | 'price-asc' | 'price-desc';
 
@@ -71,6 +100,7 @@ interface PersistedPlatformState {
   withdrawals: WithdrawalRequest[];
   supplierSettlements: SupplierSettlement[];
   damageClaims: DamageClaim[];
+  notifications: ResellerNotification[];
   settings: PlatformSettings;
   taxonomy: CatalogTaxonomy;
 }
@@ -130,6 +160,7 @@ function loadInitialState(): PersistedPlatformState {
         withdrawals: INITIAL_WITHDRAWALS,
         supplierSettlements: INITIAL_SUPPLIER_SETTLEMENTS,
         damageClaims: INITIAL_DAMAGE_CLAIMS,
+        notifications: [],
         settings: DEFAULT_PLATFORM_SETTINGS,
         taxonomy: DEFAULT_CATALOG_TAXONOMY,
       };
@@ -138,14 +169,20 @@ function loadInitialState(): PersistedPlatformState {
     const catuDefault = INITIAL_RESELLERS.find((r) => r.id === 'res-catu');
     const normalizedResellers: ResellerAccount[] =
       Array.isArray(parsed.resellers) && parsed.resellers.length > 0
-        ? parsed.resellers.map((r) => ({
-            ...r,
-            managedByAdmin: r.managedByAdmin ?? false,
-            emblemUrl: r.emblemUrl ?? (r.id === 'res-catu' ? catuDefault?.emblemUrl : undefined),
-            payoutAccount: formatBankSummary(r.bankDetails),
-            customDomain: r.customDomain ?? '',
-            customDomainStatus: r.customDomainStatus ?? 'none',
-          }))
+        ? parsed.resellers.map((r) => {
+            const rawEmblem = r.emblemUrl ?? (r.id === 'res-catu' ? catuDefault?.emblemUrl : undefined);
+            const optimizedEmblem = rawEmblem?.includes('Catu_s_Blush_Gold_Jewelry_Emblem')
+              ? '/catu-emblem.webp'
+              : rawEmblem;
+            return {
+              ...r,
+              managedByAdmin: r.managedByAdmin ?? false,
+              emblemUrl: optimizedEmblem,
+              payoutAccount: formatBankSummary(r.bankDetails),
+              customDomain: r.customDomain ?? '',
+              customDomainStatus: r.customDomainStatus ?? 'none',
+            };
+          })
         : INITIAL_RESELLERS;
 
     const resellersWithCatu =
@@ -168,9 +205,49 @@ function loadInitialState(): PersistedPlatformState {
       window.localStorage.setItem('luxuraa_shipping_699_v1', 'applied');
     }
 
+    const cleanCopy = (text: string): string =>
+      text
+        .replace(/3\.0\s*µm\s*18K\s*gold[- ]vermeil/gi, 'anti-tarnish electroplated')
+        .replace(/18K\s*gold[- ]vermeil/gi, 'artificial jewellery')
+        .replace(/plated in 3\.0 microns of 18K gold vermeil over hypoallergenic recycled brass/gi, 'crafted in hypoallergenic brass alloy with an anti-tarnish finish')
+        .replace(/18K\s*Champagne\s*Gold/gi, 'Champagne Tone')
+        .replace(/18K\s*Rose\s*Vermeil/gi, 'Rose Blush Tone')
+        .replace(/Platinum\s*Rhodium/gi, 'Rhodium Tone')
+        .replace(/925\s*Sterling\s*Silver/gi, 'Copper & Zinc Alloy')
+        .replace(/Gold\s*Plating/gi, 'Plating & Finish')
+        .replace(/Core\s*Metal/gi, 'Base Alloy');
+
+    const normalizedProducts: JewelryPiece[] = Array.isArray(parsed.products)
+      ? parsed.products.map((p) => ({
+          ...p,
+          subtitle: cleanCopy(p.subtitle || ''),
+          description: cleanCopy(p.description || ''),
+          specs: Array.isArray(p.specs)
+            ? p.specs.map((s) => ({label: cleanCopy(s.label), value: cleanCopy(s.value)}))
+            : [],
+          attributes: p.attributes
+            ? Object.fromEntries(
+                Object.entries(p.attributes).map(([k, v]) => [cleanCopy(k), cleanCopy(v)])
+              )
+            : undefined,
+          finishes: Array.isArray(p.finishes)
+            ? p.finishes.map((f) => ({
+                ...f,
+                name: cleanCopy(f.name) as FinishName,
+                priceDelta: 0,
+              }))
+            : [],
+        }))
+      : INITIAL_CATALOG_PIECES;
+
+    const cleanedResellers = resellersWithCatu.map((r) => ({
+      ...r,
+      storeTagline: r.storeTagline ? cleanCopy(r.storeTagline) : r.storeTagline,
+    }));
+
     return {
-      products: Array.isArray(parsed.products) ? parsed.products : INITIAL_CATALOG_PIECES,
-      resellers: resellersWithCatu,
+      products: normalizedProducts,
+      resellers: cleanedResellers,
       suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : INITIAL_SUPPLIERS,
       orders: Array.isArray(parsed.orders) ? parsed.orders : INITIAL_ORDERS,
       withdrawals: Array.isArray(parsed.withdrawals)
@@ -182,6 +259,7 @@ function loadInitialState(): PersistedPlatformState {
       damageClaims: Array.isArray(parsed.damageClaims)
         ? parsed.damageClaims
         : INITIAL_DAMAGE_CLAIMS,
+      notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
       settings: mergedSettings,
       taxonomy: {
         categories:
@@ -189,10 +267,18 @@ function loadInitialState(): PersistedPlatformState {
             ? parsed.taxonomy.categories
             : DEFAULT_CATALOG_TAXONOMY.categories,
         variantOptions: Array.isArray(parsed.taxonomy?.variantOptions)
-          ? parsed.taxonomy.variantOptions
+          ? parsed.taxonomy.variantOptions.map((opt) => ({
+              ...opt,
+              name: cleanCopy(opt.name),
+              values: opt.values.map(cleanCopy),
+            }))
           : DEFAULT_CATALOG_TAXONOMY.variantOptions,
         attributes: Array.isArray(parsed.taxonomy?.attributes)
-          ? parsed.taxonomy.attributes
+          ? parsed.taxonomy.attributes.map((attr) => ({
+              ...attr,
+              name: cleanCopy(attr.name),
+              options: attr.options.map(cleanCopy),
+            }))
           : DEFAULT_CATALOG_TAXONOMY.attributes,
         tags: Array.isArray(parsed.taxonomy?.tags)
           ? parsed.taxonomy.tags
@@ -208,9 +294,30 @@ function loadInitialState(): PersistedPlatformState {
       withdrawals: INITIAL_WITHDRAWALS,
       supplierSettlements: INITIAL_SUPPLIER_SETTLEMENTS,
       damageClaims: INITIAL_DAMAGE_CLAIMS,
+      notifications: [],
       settings: DEFAULT_PLATFORM_SETTINGS,
       taxonomy: DEFAULT_CATALOG_TAXONOMY,
     };
+  }
+}
+
+function loadSavedIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(VAULT_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadCartItems(): CartItem[] {
+  try {
+    const raw = window.localStorage.getItem(CART_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? (parsed as CartItem[]) : [];
+  } catch {
+    return [];
   }
 }
 
@@ -225,6 +332,7 @@ export default function App() {
     initial.supplierSettlements
   );
   const [damageClaims, setDamageClaims] = useState<DamageClaim[]>(initial.damageClaims);
+  const [notifications, setNotifications] = useState<ResellerNotification[]>(initial.notifications);
   const [settings, setSettings] = useState<PlatformSettings>(initial.settings);
   const [taxonomy, setTaxonomy] = useState<CatalogTaxonomy>(initial.taxonomy);
 
@@ -245,8 +353,8 @@ export default function App() {
   const [sortBy, setSortBy] = useState<SortOption>('featured');
 
   const [activePiece, setActivePiece] = useState<JewelryPiece | null>(null);
-  const [cartItems, setCartItems] = useState<CartItem[]>([]);
-  const [savedIds, setSavedIds] = useState<string[]>([]);
+  const [cartItems, setCartItems] = useState<CartItem[]>(() => loadCartItems());
+  const [savedIds, setSavedIds] = useState<string[]>(() => loadSavedIds());
 
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isVaultOpen, setIsVaultOpen] = useState(false);
@@ -285,6 +393,7 @@ export default function App() {
         withdrawals,
         supplierSettlements,
         damageClaims,
+        notifications,
         settings,
         taxonomy,
       };
@@ -300,9 +409,44 @@ export default function App() {
     withdrawals,
     supplierSettlements,
     damageClaims,
+    notifications,
     settings,
     taxonomy,
   ]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cartItems));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [cartItems]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(savedIds));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [savedIds]);
+
+  // Real-time cross-tab sync for reseller notifications & catalog updates
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('BroadcastChannel' in window)) return;
+    const channel = new BroadcastChannel(RESELLER_ALERT_CHANNEL);
+    channel.onmessage = (event: MessageEvent) => {
+      const incoming = event.data?.notification as ResellerNotification | undefined;
+      if (event.data?.type === 'NEW_PRODUCT_ALERT' && incoming) {
+        setNotifications((prev) =>
+          prev.some((n) => n.id === incoming.id) ? prev : [incoming, ...prev].slice(0, 40)
+        );
+        setToastMessage(
+          `New jewellery uploaded: ${incoming.productName} (${formatCurrency(incoming.resellerBasePrice)} all-in)`
+        );
+      }
+    };
+    return () => channel.close();
+  }, []);
 
   const showToast = (message: string) => {
     setToastMessage(message);
@@ -355,10 +499,12 @@ export default function App() {
     [cartItems]
   );
 
-  const savedPieces = useMemo(
-    () => products.filter((piece) => savedIds.includes(piece.id)),
-    [products, savedIds]
-  );
+  const savedPieces = useMemo(() => {
+    const activePriceMap = new Map(storefrontPieces.map((p) => [p.id, p]));
+    return products
+      .filter((piece) => savedIds.includes(piece.id))
+      .map((piece) => activePriceMap.get(piece.id) ?? piece);
+  }, [products, storefrontPieces, savedIds]);
 
   const storefrontCategories = useMemo(() => {
     const names = new Set<string>(Object.keys(taxonomy.categories));
@@ -493,14 +639,11 @@ export default function App() {
   };
 
   const handleQuickAdd = (piece: JewelryPiece) => {
-    const defaultFinish = piece.finishes[0] ?? STANDARD_FINISHES[0];
-    const defaultSize = piece.sizes[0] ?? 'One Size';
-    handleAddToCart(
-      piece,
-      defaultFinish.name,
-      defaultSize,
-      piece.price + defaultFinish.priceDelta
-    );
+    const firstVariant = piece.variants?.[0];
+    const defaultFinish = firstVariant?.finish ?? piece.finishes[0]?.name ?? 'Standard';
+    const defaultSize = firstVariant?.size ?? piece.sizes[0] ?? 'One Size';
+    const quickUnitPrice = firstVariant ? piece.price + firstVariant.priceDelta : piece.price;
+    handleAddToCart(piece, defaultFinish, defaultSize, quickUnitPrice);
   };
 
   const handleUpdateQuantity = (key: string, delta: number) => {
@@ -1023,9 +1166,42 @@ export default function App() {
     showToast(`Withdrawal ${newReq.reference} queued for ${settings.weeklyPayoutDay}`);
   };
 
+  const notifyAllResellersForProduct = (product: JewelryPiece, announceToast = true) => {
+    const notif = buildNewProductNotification(product, resellers);
+    setNotifications((prev) => [notif, ...prev].slice(0, 40));
+    void dispatchResellerProductNotification(notif);
+    if (announceToast) {
+      showToast(
+        `Sent alert for ${product.name} to ${notif.notifiedResellerCount} reseller${notif.notifiedResellerCount === 1 ? '' : 's'}`
+      );
+    }
+    return notif;
+  };
+
+  const handleMarkNotificationRead = (notificationId: string, resellerId: string) => {
+    setNotifications((prev) =>
+      prev.map((n) =>
+        n.id === notificationId && !n.readByResellerIds.includes(resellerId)
+          ? {...n, readByResellerIds: [...n.readByResellerIds, resellerId]}
+          : n
+      )
+    );
+  };
+
+  const handleMarkAllNotificationsRead = (resellerId: string) => {
+    setNotifications((prev) =>
+      prev.map((n) =>
+        n.readByResellerIds.includes(resellerId)
+          ? n
+          : {...n, readByResellerIds: [...n.readByResellerIds, resellerId]}
+      )
+    );
+  };
+
   // Owner Admin handlers
   const handleAddWholesaleProduct = (product: JewelryPiece) => {
     setProducts((prev) => [product, ...prev]);
+    const notif = notifyAllResellersForProduct(product, false);
     setSelectedCategory('All');
     setSelectedSubcategory('All');
     setSearchQuery('');
@@ -1034,7 +1210,7 @@ export default function App() {
       updateBoutiqueUrl(null);
     }
     showToast(
-      `Published ${product.name} to ${BRAND_NAME} Collection (${formatCurrency(product.resellerBasePrice)} all-in)`
+      `Published ${product.name} (${formatCurrency(product.resellerBasePrice)} all-in) & notified ${notif.notifiedResellerCount} reseller${notif.notifiedResellerCount === 1 ? '' : 's'}`
     );
   };
 
@@ -1087,6 +1263,10 @@ export default function App() {
           p.id === productId
             ? {
                 ...p,
+                price:
+                  p.price === p.resellerBasePrice || p.price < cleanAllIn
+                    ? cleanAllIn
+                    : p.price,
                 resellerBasePrice: cleanAllIn,
                 supplier: {
                   ...p.supplier,
@@ -1450,6 +1630,12 @@ export default function App() {
       usesCustomMarkup?: boolean;
     }
   ) => {
+    let approvedPiece: JewelryPiece | null = null;
+    const stockAvailabilityLabel =
+      settings.freeShippingThreshold > 0
+        ? `In Stock · Free Delivery ${formatCurrency(settings.freeShippingThreshold)}+`
+        : 'In Stock';
+
     setProducts((prev) =>
       prev.map((p) => {
         if (p.id !== productId) return p;
@@ -1464,11 +1650,11 @@ export default function App() {
           const effectiveMarkup =
             rawCost > 0 ? roundCurrency((Math.max(0, netProfit) / rawCost) * 100) : 0;
 
-          return {
+          approvedPiece = {
             ...p,
             active: true,
             approvalStatus: 'approved',
-            availability: 'In Stock · Free Delivery ₹699+',
+            availability: stockAvailabilityLabel,
             resellerBasePrice: allIn,
             price: roundCurrency(pricing.suggestedRetail > 0 ? pricing.suggestedRetail : allIn),
             supplier: {
@@ -1485,6 +1671,7 @@ export default function App() {
               usesCustomMarkup: true,
             },
           };
+          return approvedPiece;
         }
 
         const calc = calculateLuxuraaPricing({
@@ -1499,11 +1686,11 @@ export default function App() {
           pricing.usesCustomMarkup ??
           Math.abs(calc.markupPercent - settings.defaultMarkupPercent) > 0.001;
 
-        return {
+        approvedPiece = {
           ...p,
           active: true,
           approvalStatus: 'approved',
-          availability: 'In Stock · Free Delivery ₹699+',
+          availability: stockAvailabilityLabel,
           resellerBasePrice: calc.resellerPurchasePrice,
           price: roundCurrency(
             pricing.suggestedRetail > 0 ? pricing.suggestedRetail : calc.resellerPurchasePrice
@@ -1522,9 +1709,18 @@ export default function App() {
             usesCustomMarkup,
           },
         };
+        return approvedPiece;
       })
     );
-    showToast('Product approved with All-Inclusive Luxuraa Price and published to resellers');
+
+    if (approvedPiece) {
+      const notif = notifyAllResellersForProduct(approvedPiece, false);
+      showToast(
+        `Approved & notified ${notif.notifiedResellerCount} reseller${notif.notifiedResellerCount === 1 ? '' : 's'}`
+      );
+    } else {
+      showToast('Product approved with All-Inclusive Luxuraa Price and published to resellers');
+    }
   };
 
   const handleRejectSupplierProduct = (productId: string) => {
@@ -1554,6 +1750,7 @@ export default function App() {
     setWithdrawals(INITIAL_WITHDRAWALS);
     setSupplierSettlements(INITIAL_SUPPLIER_SETTLEMENTS);
     setDamageClaims(INITIAL_DAMAGE_CLAIMS);
+    setNotifications([]);
     setSettings(DEFAULT_PLATFORM_SETTINGS);
     setTaxonomy(DEFAULT_CATALOG_TAXONOMY);
     setActiveResellerId(INITIAL_RESELLERS[0]?.id ?? 'res-catu');
@@ -1570,6 +1767,23 @@ export default function App() {
     window.setTimeout(() => handleNavigateSection('collection'), 30);
   };
 
+  const activeResellerUnreadCount = useMemo(() => {
+    return notifications.filter(
+      (n) =>
+        (n.notifiedResellerIds.length === 0 ||
+          n.notifiedResellerIds.includes(activeResellerId)) &&
+        !n.readByResellerIds.includes(activeResellerId)
+    ).length;
+  }, [notifications, activeResellerId]);
+
+  const portalFallback = (
+    <main className="flex-1 max-w-3xl mx-auto w-full px-6 py-24 text-center">
+      <div className="p-10 bg-[#FFFBF9] border border-[#E4C8BC]">
+        <p className="font-display text-2xl text-[#522B14]">Loading {BRAND_NAME} Portal...</p>
+      </div>
+    </main>
+  );
+
   return (
     <div id="top" className="min-h-screen bg-[#FDF5F2] text-[#522B14] flex flex-col">
       <Header
@@ -1582,6 +1796,7 @@ export default function App() {
         onOpenAuth={openAuthModal}
         isSignedIn={Boolean(user)}
         authLabel={headerAuthLabel}
+        resellerUnreadCount={activeResellerUnreadCount}
       />
 
       {/* Mobile non-sticky view switcher */}
@@ -1656,119 +1871,132 @@ export default function App() {
       )}
 
       {activeView === 'reseller' ? (
-        <ProtectedPortalGate
-          portal="reseller"
-          onOpenAuth={openAuthModal}
-          onReturnStorefront={() => setActiveView('storefront')}
-        >
-          <ResellerPortal
-            products={products}
-            resellers={resellers}
-            activeResellerId={activeResellerId}
-            orders={orders}
-            withdrawals={withdrawals}
-            settings={settings}
-            onSelectReseller={setActiveResellerId}
-            onRegisterReseller={handleRegisterReseller}
-            onUpdateBankDetails={handleUpdateBankDetails}
-            onUpdateStoreName={handleUpdateStoreName}
-            onUpdateStoreProfile={handleUpdateStoreProfile}
-            onUpdateCustomDomain={handleUpdateResellerDomain}
-            onVerifyCustomDomain={handleVerifyResellerDomain}
-            onToggleListing={handleToggleResellerListing}
-            onUpdateListingPrice={handleUpdateResellerListingPrice}
-            onPreviewBoutique={(slug) => {
-              updateBoutiqueUrl(slug);
-              setActiveView('storefront');
-              window.scrollTo({top: 0, behavior: 'smooth'});
-            }}
-            onRequestWithdrawal={handleRequestWithdrawal}
-            onPlaceManualOrder={handlePlaceManualResellerOrder}
-          />
-        </ProtectedPortalGate>
+        <Suspense fallback={portalFallback}>
+          <ProtectedPortalGate
+            portal="reseller"
+            onOpenAuth={openAuthModal}
+            onReturnStorefront={() => setActiveView('storefront')}
+          >
+            <ResellerPortal
+              products={products}
+              resellers={resellers}
+              activeResellerId={activeResellerId}
+              orders={orders}
+              withdrawals={withdrawals}
+              settings={settings}
+              onSelectReseller={setActiveResellerId}
+              onRegisterReseller={handleRegisterReseller}
+              onUpdateBankDetails={handleUpdateBankDetails}
+              onUpdateStoreName={handleUpdateStoreName}
+              onUpdateStoreProfile={handleUpdateStoreProfile}
+              onUpdateCustomDomain={handleUpdateResellerDomain}
+              onVerifyCustomDomain={handleVerifyResellerDomain}
+              onToggleListing={handleToggleResellerListing}
+              onUpdateListingPrice={handleUpdateResellerListingPrice}
+              onPreviewBoutique={(slug) => {
+                updateBoutiqueUrl(slug);
+                setActiveView('storefront');
+                window.scrollTo({top: 0, behavior: 'smooth'});
+              }}
+              onRequestWithdrawal={handleRequestWithdrawal}
+              notifications={notifications}
+              onMarkNotificationRead={handleMarkNotificationRead}
+              onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+              onPlaceManualOrder={handlePlaceManualResellerOrder}
+            />
+          </ProtectedPortalGate>
+        </Suspense>
       ) : activeView === 'supplier' ? (
-        <ProtectedPortalGate
-          portal="supplier"
-          onOpenAuth={openAuthModal}
-          onReturnStorefront={() => setActiveView('storefront')}
-        >
-          <SupplierPortal
-            suppliers={suppliers}
-            activeSupplierId={activeSupplierId}
-            products={products}
-            orders={orders}
-            settings={settings}
-            onSelectSupplier={setActiveSupplierId}
-            onRegisterSupplier={handleRegisterSupplier}
-            onSubmitSupplierProduct={handleSubmitSupplierProduct}
-            onAdjustStock={handleAdjustStock}
-            onUpdateSupplierBank={handleUpdateSupplierBank}
-          />
-        </ProtectedPortalGate>
+        <Suspense fallback={portalFallback}>
+          <ProtectedPortalGate
+            portal="supplier"
+            onOpenAuth={openAuthModal}
+            onReturnStorefront={() => setActiveView('storefront')}
+          >
+            <SupplierPortal
+              suppliers={suppliers}
+              activeSupplierId={activeSupplierId}
+              products={products}
+              orders={orders}
+              settings={settings}
+              onSelectSupplier={setActiveSupplierId}
+              onRegisterSupplier={handleRegisterSupplier}
+              onSubmitSupplierProduct={handleSubmitSupplierProduct}
+              onAdjustStock={handleAdjustStock}
+              onUpdateSupplierBank={handleUpdateSupplierBank}
+            />
+          </ProtectedPortalGate>
+        </Suspense>
       ) : activeView === 'admin' ? (
-        <ProtectedPortalGate
-          portal="admin"
-          onOpenAuth={openAuthModal}
-          onReturnStorefront={() => setActiveView('storefront')}
-        >
-          <AdminPortal
-            products={products}
-            resellers={resellers}
-            suppliers={suppliers}
-            orders={orders}
-            withdrawals={withdrawals}
-            supplierSettlements={supplierSettlements}
-            damageClaims={damageClaims}
-            settings={settings}
-            onAddWholesaleProduct={handleAddWholesaleProduct}
-            onUpdateProduct={handleUpdateProduct}
-            onDeleteProduct={handleDeleteProduct}
-            onApproveSupplierProduct={handleApproveSupplierProduct}
-            onRejectSupplierProduct={handleRejectSupplierProduct}
-            onApproveSupplier={handleApproveSupplier}
-            onRejectSupplier={handleRejectSupplier}
-            onToggleSupplierStatus={handleToggleSupplierStatus}
-            onSettleSupplierPayout={handleSettleSupplierPayout}
-            onUpdateProductPricing={handleUpdateProductPricing}
-            onRecalculateProductsPricing={handleRecalculateProductsPricing}
-            onAdjustStock={handleAdjustStock}
-            onToggleProductActive={handleToggleProductActive}
-            onUpdateShipment={handleUpdateShipment}
-            onResolveDamageClaim={handleResolveDamageClaim}
-            onSettleWithdrawal={handleSettleWithdrawal}
-            onApproveReseller={handleApproveReseller}
-            onRejectReseller={handleRejectReseller}
-            onToggleResellerStatus={handleToggleResellerStatus}
-            onVerifyResellerDomain={handleVerifyResellerDomain}
-            onAdminCreateStore={handleAdminCreateStore}
-            onToggleResellerManagedByAdmin={handleToggleResellerManagedByAdmin}
-            onUpdateResellerBankDetails={handleUpdateBankDetails}
-            onUpdateResellerStoreName={handleUpdateStoreName}
-            onUpdateResellerStoreProfile={handleUpdateStoreProfile}
-            onToggleResellerListing={handleToggleResellerListing}
-            onUpdateResellerListingPrice={handleUpdateResellerListingPrice}
-            onRequestWithdrawal={handleRequestWithdrawal}
-            onPreviewBoutique={(slug) => {
-              updateBoutiqueUrl(slug);
-              setActiveView('storefront');
-              window.scrollTo({top: 0, behavior: 'smooth'});
-            }}
-            onViewCollection={() => {
-              handleOpenMainStorefront();
-              handleNavigateSection('collection');
-            }}
-            onSaveSettings={(nextSettings) => {
-              window.localStorage.setItem('luxuraa_shipping_699_v1', 'applied');
-              setSettings(nextSettings);
-            }}
-            taxonomy={taxonomy}
-            onUpdateTaxonomy={setTaxonomy}
-            onResetDemoData={handleResetDemoData}
-          />
-        </ProtectedPortalGate>
+        <Suspense fallback={portalFallback}>
+          <ProtectedPortalGate
+            portal="admin"
+            onOpenAuth={openAuthModal}
+            onReturnStorefront={() => setActiveView('storefront')}
+          >
+            <AdminPortal
+              products={products}
+              resellers={resellers}
+              suppliers={suppliers}
+              orders={orders}
+              withdrawals={withdrawals}
+              supplierSettlements={supplierSettlements}
+              damageClaims={damageClaims}
+              settings={settings}
+              onAddWholesaleProduct={handleAddWholesaleProduct}
+              onUpdateProduct={handleUpdateProduct}
+              onDeleteProduct={handleDeleteProduct}
+              onApproveSupplierProduct={handleApproveSupplierProduct}
+              onRejectSupplierProduct={handleRejectSupplierProduct}
+              onApproveSupplier={handleApproveSupplier}
+              onRejectSupplier={handleRejectSupplier}
+              onToggleSupplierStatus={handleToggleSupplierStatus}
+              onSettleSupplierPayout={handleSettleSupplierPayout}
+              onUpdateProductPricing={handleUpdateProductPricing}
+              onRecalculateProductsPricing={handleRecalculateProductsPricing}
+              onAdjustStock={handleAdjustStock}
+              onToggleProductActive={handleToggleProductActive}
+              onUpdateShipment={handleUpdateShipment}
+              onResolveDamageClaim={handleResolveDamageClaim}
+              onSettleWithdrawal={handleSettleWithdrawal}
+              onApproveReseller={handleApproveReseller}
+              onRejectReseller={handleRejectReseller}
+              onToggleResellerStatus={handleToggleResellerStatus}
+              onVerifyResellerDomain={handleVerifyResellerDomain}
+              onAdminCreateStore={handleAdminCreateStore}
+              onToggleResellerManagedByAdmin={handleToggleResellerManagedByAdmin}
+              onUpdateResellerBankDetails={handleUpdateBankDetails}
+              onUpdateResellerStoreName={handleUpdateStoreName}
+              onUpdateResellerStoreProfile={handleUpdateStoreProfile}
+              onToggleResellerListing={handleToggleResellerListing}
+              onUpdateResellerListingPrice={handleUpdateResellerListingPrice}
+              onRequestWithdrawal={handleRequestWithdrawal}
+              onPreviewBoutique={(slug) => {
+                updateBoutiqueUrl(slug);
+                setActiveView('storefront');
+                window.scrollTo({top: 0, behavior: 'smooth'});
+              }}
+              onViewCollection={() => {
+                handleOpenMainStorefront();
+                handleNavigateSection('collection');
+              }}
+              onNotifyResellers={(productId) => {
+                const target = products.find((p) => p.id === productId);
+                if (target) notifyAllResellersForProduct(target, true);
+              }}
+              onSaveSettings={(nextSettings) => {
+                window.localStorage.setItem('luxuraa_shipping_699_v1', 'applied');
+                setSettings(nextSettings);
+              }}
+              taxonomy={taxonomy}
+              onUpdateTaxonomy={setTaxonomy}
+              onResetDemoData={handleResetDemoData}
+            />
+          </ProtectedPortalGate>
+        </Suspense>
       ) : (
         <main className="flex-1">
-          {/* SECTION 1: BLUSH SILK & GOLD EDITORIAL SPLIT HERO */}
+          {/* SECTION 1: EDITORIAL SPLIT HERO */}
           <section
             aria-label={`${BRAND_NAME} Campaign`}
             className="bg-gradient-to-br from-[#FBE8E0] via-[#F7DED4] to-[#F3D3C6] border-b border-[#E4C4B7]"
@@ -1782,11 +2010,11 @@ export default function App() {
                       : BRAND_TAGLINE}
                   </p>
                   <h1 className="mt-4 font-display text-[clamp(2.5rem,4.4vw,4rem)] font-medium leading-[1.06] text-[#522B14] text-balance">
-                    Sculpted gold, set by hand for enduring radiance
+                    Sculpted lustre, crafted by hand for enduring style
                   </h1>
                   <p className="mt-5 text-[15px] sm:text-base text-[#6E4934] leading-relaxed max-w-lg">
-                    Luxury artificial jewellery in triple-micron 18K gold-vermeil with 57-facet AAA
-                    cubic zirconia. Prepaid checkout in a blush velvet gift box —{' '}
+                    Curated artificial jewellery with anti-tarnish finish and 57-facet AAA cubic
+                    zirconia. Prepaid checkout in a blush velvet gift box —{' '}
                     {settings.freeShippingThreshold > 0
                       ? `free Pan-India delivery on orders ${formatCurrency(settings.freeShippingThreshold)}+`
                       : 'Pan-India insured delivery'}
@@ -1834,31 +2062,13 @@ export default function App() {
                 <div className="lg:col-span-6 flex justify-center lg:justify-end">
                   <div className="relative aspect-square w-full max-w-[520px] border border-[#DFBCAE] bg-[#FFFBF9] p-3">
                     <div className="relative w-full h-full overflow-hidden">
-                    <ResilientImage
-                      src={heroSpotlightPiece?.image ?? HERO_IMAGE}
-                      alt={
-                        heroSpotlightPiece?.imageAlt ??
-                        `${BRAND_NAME} 18K gold vermeil jewellery editorial showcase`
-                      }
-                      title={heroSpotlightPiece?.name ?? BRAND_NAME}
-                      loading="eager"
-                      className="w-full h-full lg:h-full object-cover object-center"
-                    />
-                    <div
-                      aria-hidden="true"
-                      className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#3B1E0F]/80 via-[#3B1E0F]/30 to-transparent"
-                    />
-                    <div className="absolute bottom-4 left-5 right-5 flex items-end justify-between gap-4">
-                      <div className="text-xs text-[#FDF5F2]">
-                        <p className="font-display text-lg leading-tight">
-                          {heroSpotlightPiece?.name ?? `${BRAND_NAME} Couture Collection`}
-                        </p>
-                        <p className="text-[#F5DCD2] mt-0.5">
-                          {heroSpotlightPiece?.subtitle ??
-                            '18K gold vermeil & hand-set AAA cubic zirconia · Prepaid Pan-India delivery'}
-                        </p>
-                        </div>
-                      </div>
+                      <ResilientImage
+                        src={HERO_IMAGE}
+                        alt={`${BRAND_NAME} Jewellery — ${BRAND_TAGLINE}`}
+                        title={BRAND_NAME}
+                        loading="eager"
+                        className="w-full h-full object-cover object-center"
+                      />
                     </div>
                   </div>
                 </div>
@@ -2183,7 +2393,7 @@ export default function App() {
                 <div className="flex flex-col sm:flex-row sm:items-center gap-6 max-w-2xl">
                   <img
                     src={BRAND_LOGO}
-                    alt={`${BRAND_NAME} blush and gold royal crest`}
+                    alt={`${BRAND_NAME} royal crest`}
                     className="w-24 h-24 sm:w-28 sm:h-28 rounded-full object-cover border border-[#D4A67C] shrink-0 shadow-sm"
                   />
                   <div>
@@ -2366,52 +2576,69 @@ export default function App() {
         </div>
       )}
 
-      {/* Interactive Modals & Drawers */}
-      <ProductDetailModal
-        piece={activePiece}
-        isSaved={activePiece ? savedIds.includes(activePiece.id) : false}
-        settings={settings}
-        onClose={() => setActivePiece(null)}
-        onAddToCart={handleAddToCart}
-        onToggleSave={handleToggleSave}
-      />
+      {/* Interactive Modals & Drawers (Lazy-loaded on demand for fast initial load) */}
+      <Suspense fallback={null}>
+        {activePiece && (
+          <ProductDetailModal
+            piece={activePiece}
+            isSaved={savedIds.includes(activePiece.id)}
+            settings={settings}
+            onClose={() => setActivePiece(null)}
+            onAddToCart={handleAddToCart}
+            onToggleSave={handleToggleSave}
+          />
+        )}
 
-      <CartDrawer
-        isOpen={isCartOpen}
-        items={cartItems}
-        settings={settings}
-        activeBoutique={activeBoutique}
-        onClose={() => setIsCartOpen(false)}
-        onUpdateQuantity={handleUpdateQuantity}
-        onRemoveItem={handleRemoveCartItem}
-        onCompleteOrder={handleCompleteCartOrder}
-      />
+        {isCartOpen && (
+          <CartDrawer
+            isOpen={isCartOpen}
+            items={cartItems}
+            settings={settings}
+            activeBoutique={activeBoutique}
+            onClose={() => setIsCartOpen(false)}
+            onUpdateQuantity={handleUpdateQuantity}
+            onRemoveItem={handleRemoveCartItem}
+            onCompleteOrder={handleCompleteCartOrder}
+          />
+        )}
 
-      <VaultDrawer
-        isOpen={isVaultOpen}
-        pieces={savedPieces}
-        onClose={() => setIsVaultOpen(false)}
-        onRemoveSaved={handleToggleSave}
-        onInspectPiece={(piece) => setActivePiece(piece)}
-        onQuickAdd={handleQuickAdd}
-      />
+        {isVaultOpen && (
+          <VaultDrawer
+            isOpen={isVaultOpen}
+            pieces={savedPieces}
+            onClose={() => setIsVaultOpen(false)}
+            onRemoveSaved={handleToggleSave}
+            onInspectPiece={(piece) => setActivePiece(piece)}
+            onQuickAdd={handleQuickAdd}
+          />
+        )}
 
-      <SalonModal mode={salonModalMode} onClose={() => setSalonModalMode(null)} />
+        {salonModalMode && (
+          <SalonModal mode={salonModalMode} onClose={() => setSalonModalMode(null)} />
+        )}
 
-      <TrackAndClaimModal
-        isOpen={isTrackModalOpen}
-        orders={orders}
-        damageClaims={damageClaims}
-        settings={settings}
-        onClose={() => setIsTrackModalOpen(false)}
-        onSubmitDamageClaim={handleSubmitDamageClaim}
-      />
+        {isTrackModalOpen && (
+          <TrackAndClaimModal
+            isOpen={isTrackModalOpen}
+            orders={orders}
+            damageClaims={damageClaims}
+            settings={settings}
+            onClose={() => setIsTrackModalOpen(false)}
+            onSubmitDamageClaim={handleSubmitDamageClaim}
+          />
+        )}
 
-      <AuthModal
-        isOpen={isAuthModalOpen}
-        initialMode={authModalMode}
-        onClose={() => setIsAuthModalOpen(false)}
-      />
+        {isAuthModalOpen && (
+          <AuthModal
+            isOpen={isAuthModalOpen}
+            initialMode={authModalMode}
+            onClose={() => setIsAuthModalOpen(false)}
+          />
+        )}
+      </Suspense>
+
+      <PWAInstallBanner />
+      <OfflineIndicator />
     </div>
   );
 }

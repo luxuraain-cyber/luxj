@@ -13,12 +13,15 @@ import type {
 
 export const BRAND_NAME = 'Luxuraa';
 export const BRAND_TAGLINE = 'A little sparkle. A lot of style.';
-export const BRAND_LOGO = '/src/assets/images/luxuraa_gold_emblem_1795368375174.jpg';
-export const CATU_EMBLEM = '/src/assets/images/Catu_s_Blush_Gold_Jewelry_Emblem_53b647bd.png';
-export const HERO_IMAGE = '/src/assets/images/hero_couture_necklace_1795361885558.jpg';
+export const BRAND_LOGO = '/luxuraa-logo-sm.webp';
+export const CATU_EMBLEM = '/catu-emblem.webp';
+export const HERO_IMAGE = '/luxuraa-logo.webp';
 
 export const STUDIO_IMAGE_PRESETS = [
-  {label: 'Sculpted Pavé Collar', url: HERO_IMAGE},
+  {
+    label: 'Sculpted Pavé Collar',
+    url: '/src/assets/images/hero_couture_necklace_1795361885558.jpg',
+  },
   {
     label: 'Emerald-Cut Pendant',
     url: '/src/assets/images/product_seraphina_necklace_1795361881655.jpg',
@@ -46,9 +49,9 @@ export const STUDIO_IMAGE_PRESETS = [
 ];
 
 export const STANDARD_FINISHES: FinishOption[] = [
-  {name: '18K Champagne Gold', swatchHex: '#C9A96E', priceDelta: 0},
-  {name: '18K Rose Vermeil', swatchHex: '#CFA08D', priceDelta: 150},
-  {name: 'Platinum Rhodium', swatchHex: '#C5C7CA', priceDelta: 250},
+  {name: 'Champagne Tone', swatchHex: '#C9A96E', priceDelta: 0},
+  {name: 'Rose Blush Tone', swatchHex: '#CFA08D', priceDelta: 0},
+  {name: 'Rhodium Tone', swatchHex: '#C5C7CA', priceDelta: 0},
 ];
 
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
@@ -72,8 +75,8 @@ export const DEFAULT_CATALOG_TAXONOMY: CatalogTaxonomy = {
   variantOptions: [
     {
       id: 'opt-finish',
-      name: 'Finish / Plating',
-      values: ['18K Champagne Gold', '18K Rose Vermeil', 'Platinum Rhodium'],
+      name: 'Finish / Tone',
+      values: ['Champagne Tone', 'Rose Blush Tone', 'Rhodium Tone'],
     },
     {
       id: 'opt-size',
@@ -89,18 +92,18 @@ export const DEFAULT_CATALOG_TAXONOMY: CatalogTaxonomy = {
   attributes: [
     {
       id: 'attr-plating',
-      name: 'Gold Plating',
-      options: ['3.0 µm 18K Gold Vermeil', '2.5 µm 18K Gold Plated', 'Anti-Tarnish Rhodium'],
+      name: 'Plating & Finish',
+      options: ['Anti-Tarnish Electroplated', 'Micro-Plated Gloss Finish', 'Anti-Tarnish Rhodium'],
     },
     {
       id: 'attr-metal',
-      name: 'Core Metal',
-      options: ['Hypoallergenic Recycled Brass', '925 Sterling Silver', '316L Stainless Steel'],
+      name: 'Base Alloy',
+      options: ['Hypoallergenic Brass Alloy', 'Copper & Zinc Alloy', '316L Stainless Steel'],
     },
     {
       id: 'attr-stone',
       name: 'Stone Setting',
-      options: ['AAA Cubic Zirconia', 'Polki Kundan', 'Simulated Baroque Pearl', 'Lab Crystal'],
+      options: ['AAA Cubic Zirconia', 'Kundan & Polki Glass', 'Simulated Baroque Pearl', 'Faceted Crystal'],
     },
     {
       id: 'attr-occasion',
@@ -150,7 +153,7 @@ export const INITIAL_RESELLERS: ResellerAccount[] = [
     payoutAccount: 'Bank account pending (Add later)',
     customDomain: '',
     customDomainStatus: 'none',
-    storeTagline: "Curated 18K gold-vermeil jewellery by Catherine · Handled by Luxuraa",
+    storeTagline: "Curated artificial jewellery by Catherine · Handled by Luxuraa",
     whatsappNumber: '',
     listings: [],
   },

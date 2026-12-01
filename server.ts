@@ -140,7 +140,25 @@ async function startServer() {
     const indexHtmlPath = path.join(distDir, 'index.html');
 
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir, {index: false}));
+      app.use(
+        express.static(distDir, {
+          index: false,
+          setHeaders(res, filePath) {
+            if (
+              filePath.endsWith('sw.js') ||
+              filePath.endsWith('registerSW.js') ||
+              filePath.endsWith('manifest.webmanifest') ||
+              filePath.endsWith('index.html')
+            ) {
+              res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            } else if (filePath.includes(`${path.sep}assets${path.sep}`) && !filePath.includes('aistudio')) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else if (/\.(webp|png|jpg|jpeg|ico|svg|woff2?)$/i.test(filePath)) {
+              res.setHeader('Cache-Control', 'public, max-age=86400');
+            }
+          },
+        })
+      );
     }
 
     app.get('*', (_req: Request, res: Response) => {

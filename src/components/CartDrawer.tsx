@@ -64,8 +64,12 @@ export function CartDrawer({
   }, [isOpen, onClose]);
 
   useEffect(() => {
-    if (isOpen && items.length === 0 && step === 'checkout') {
+    if (!isOpen) return;
+    if (items.length === 0 && step === 'checkout') {
       setStep('bag');
+    } else if (items.length > 0 && step === 'confirmed') {
+      setStep('bag');
+      setReceipt(null);
     }
   }, [isOpen, items.length, step]);
 
@@ -179,7 +183,7 @@ export function CartDrawer({
               <div className="flex-1 flex flex-col items-center justify-center px-8 text-center">
                 <p className="font-display text-2xl text-[#522B14]">Your bag is empty</p>
                 <p className="mt-2 text-sm text-[#78523B] max-w-xs leading-relaxed">
-                  Explore our 18K gold-vermeil creations to begin your personal jewellery suite.
+                  Explore our artificial jewellery creations to begin your personal jewellery suite.
                 </p>
                 <button
                   type="button"
@@ -242,7 +246,9 @@ export function CartDrawer({
                           </button>
                         </div>
                         <p className="mt-0.5 text-xs text-[#78523B]">
-                          {item.finish} · {item.size}
+                          {item.finish && item.finish !== 'Standard'
+                            ? `${item.finish} · ${item.size}`
+                            : item.size}
                         </p>
                         {item.engravingNote && (
                           <p className="mt-1 text-xs italic text-[#8C5A2B] truncate">
@@ -561,7 +567,9 @@ export function CartDrawer({
                         {item.name} × {item.quantity}
                       </p>
                       <p className="text-xs text-[#78523B]">
-                        {item.finish} · {item.size}
+                        {item.finish && item.finish !== 'Standard'
+                          ? `${item.finish} · ${item.size}`
+                          : item.size}
                       </p>
                     </div>
                     <span className="text-[#522B14] tabular-nums shrink-0">

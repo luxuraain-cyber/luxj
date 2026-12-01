@@ -6,7 +6,12 @@ export type JewelryCategory =
   | 'Rings'
   | (string & {});
 
-export type FinishName = '18K Champagne Gold' | '18K Rose Vermeil' | 'Platinum Rhodium';
+export type FinishName =
+  | 'Champagne Tone'
+  | 'Rose Blush Tone'
+  | 'Rhodium Tone'
+  | 'Standard'
+  | (string & {});
 
 export type AppView = 'storefront' | 'reseller' | 'supplier' | 'admin';
 
@@ -228,6 +233,9 @@ export interface PlatformSettings {
   damagedReturnWindowHours: number;
   defaultDeliveryCost: number;
   defaultMarkupPercent: number;
+  heroImageUrl?: string;
+  heroTitle?: string;
+  heroSubtitle?: string;
 }
 
 export interface CartItem {
@@ -294,4 +302,20 @@ export interface PlatformOrder {
   courierName: string;
   trackingNumber: string;
   updatedAt: string;
+}
+
+export interface ResellerNotification {
+  id: string;
+  type: 'new_product';
+  productId: string;
+  productName: string;
+  sku: string;
+  category: string;
+  resellerBasePrice: number;
+  suggestedRetail: number;
+  image: string;
+  createdAt: string;
+  notifiedResellerCount: number;
+  notifiedResellerIds: string[];
+  readByResellerIds: string[];
 }

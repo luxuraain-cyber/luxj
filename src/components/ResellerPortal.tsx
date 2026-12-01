@@ -1,6 +1,8 @@
 import {useEffect, useMemo, useState, type FormEvent} from 'react';
 import {
   ArrowUpRight,
+  Bell,
+  BellRing,
   Building2,
   Calculator,
   Check,
@@ -27,6 +29,7 @@ import type {
   PlatformOrder,
   PlatformSettings,
   ResellerAccount,
+  ResellerNotification,
   WithdrawalRequest,
 } from '../types';
 import {BRAND_NAME} from '../data/catalog';
@@ -40,6 +43,11 @@ import {
   roundCurrency,
   slugifyBoutique,
 } from '../utils/finance';
+import {
+  getNotificationPermission,
+  requestNotificationPermission,
+  type BrowserNotificationPermission,
+} from '../utils/notifications';
 import {ResilientImage} from './ResilientImage';
 
 interface ResellerPortalProps {
@@ -67,6 +75,9 @@ interface ResellerPortalProps {
   onUpdateListingPrice: (resellerId: string, productId: string, retailPrice: number) => void;
   onPreviewBoutique: (slug: string) => void;
   onRequestWithdrawal: (reseller: ResellerAccount, amount: number) => void;
+  notifications?: ResellerNotification[];
+  onMarkNotificationRead?: (notificationId: string, resellerId: string) => void;
+  onMarkAllNotificationsRead?: (resellerId: string) => void;
   onPlaceManualOrder: (payload: {
     reseller: ResellerAccount;
     piece: JewelryPiece;
@@ -111,6 +122,9 @@ export function ResellerPortal({
   onUpdateListingPrice,
   onPreviewBoutique,
   onRequestWithdrawal,
+  notifications = [],
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
   onPlaceManualOrder,
 }: ResellerPortalProps) {
   const [activeTab, setActiveTab] = useState<ResellerTab>('store');
@@ -123,6 +137,10 @@ export function ResellerPortal({
   const [calcTestSellingPrice, setCalcTestSellingPrice] = useState<string>('899');
   const [calcFeedback, setCalcFeedback] = useState<string>('');
   const [showMarginCalculator, setShowMarginCalculator] = useState(false);
+  const [notifPermission, setNotifPermission] = useState<BrowserNotificationPermission>(() =>
+    getNotificationPermission()
+  );
+  const [showAlertsPanel, setShowAlertsPanel] = useState(true);
 
   // Inline store rename, profile & custom domain state
   const [editingStoreName, setEditingStoreName] = useState(false);
@@ -163,7 +181,7 @@ export function ResellerPortal({
     [products]
   );
   const [manualProductId, setManualProductId] = useState<string>(activeCatalog[0]?.id ?? '');
-  const [manualFinish, setManualFinish] = useState<FinishName>('18K Champagne Gold');
+  const [manualFinish, setManualFinish] = useState<FinishName>('Standard');
   const [manualSize, setManualSize] = useState<string>('');
   const [manualQty, setManualQty] = useState<number>(1);
   const [manualSellingPriceDraft, setManualSellingPriceDraft] = useState<string>('');
@@ -231,6 +249,20 @@ export function ResellerPortal({
     }
     return activeCatalog.filter((p) => p.category === categoryFilter);
   }, [activeCatalog, categoryFilter, listingMap]);
+
+  const resellerAlerts = useMemo(() => {
+    if (!activeReseller) return [];
+    return notifications.filter(
+      (n) =>
+        n.notifiedResellerIds.length === 0 ||
+        n.notifiedResellerIds.includes(activeReseller.id)
+    );
+  }, [notifications, activeReseller]);
+
+  const unreadAlerts = useMemo(() => {
+    if (!activeReseller) return [];
+    return resellerAlerts.filter((n) => !n.readByResellerIds.includes(activeReseller.id));
+  }, [resellerAlerts, activeReseller]);
 
   const selectedManualPiece = useMemo(
     () => activeCatalog.find((p) => p.id === manualProductId) ?? activeCatalog[0],
@@ -308,10 +340,10 @@ export function ResellerPortal({
     if (!activeReseller || !primaryDisplayUrl) return;
     const deliveryLine =
       settings.standardShippingFee <= 0
-        ? '3.0 µm 18K Gold Vermeil · FREE Pan-India Delivery'
+        ? 'Anti-Tarnish Artificial Jewellery · FREE Pan-India Delivery'
         : settings.freeShippingThreshold > 0
-          ? `3.0 µm 18K Gold Vermeil · Free Delivery on Orders ${formatCurrency(settings.freeShippingThreshold)}+`
-          : `3.0 µm 18K Gold Vermeil · Pan-India Prepaid Delivery`;
+          ? `Anti-Tarnish Artificial Jewellery · Free Delivery on Orders ${formatCurrency(settings.freeShippingThreshold)}+`
+          : `Anti-Tarnish Artificial Jewellery · Pan-India Prepaid Delivery`;
     const msg = [
       `*${piece.name}* — ${formatCurrency(sellingPrice)}`,
       piece.subtitle,
@@ -1114,7 +1146,7 @@ export function ResellerPortal({
                       type="text"
                       value={taglineDraft}
                       onChange={(e) => setTaglineDraft(e.target.value)}
-                      placeholder="Bridal & festive 18K gold-vermeil jewellery curated in Mumbai"
+                      placeholder="Bridal & festive artificial jewellery curated in Mumbai"
                       className="w-full min-h-[40px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
                     />
                   </div>
@@ -1142,6 +1174,148 @@ export function ResellerPortal({
                 </form>
               )}
             </div>
+
+            {/* New Jewellery Notifications from Admin */}
+            <section
+              aria-label="New Jewellery Notifications"
+              className={`bg-[#FFFBF9] border p-4 sm:p-5 space-y-3 ${
+                unreadAlerts.length > 0 ? 'border-[#B6824B]' : 'border-[#E4C8BC]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  {unreadAlerts.length > 0 ? (
+                    <BellRing className="w-4 h-4 text-[#8C5A2B]" aria-hidden="true" />
+                  ) : (
+                    <Bell className="w-4 h-4 text-[#8C5A2B]" aria-hidden="true" />
+                  )}
+                  <div>
+                    <p className="text-xs font-semibold text-[#522B14]">
+                      New Jewellery Alerts{' '}
+                      {unreadAlerts.length > 0 && (
+                        <span className="ml-1.5 px-2 py-0.5 text-[11px] bg-[#5A3118] text-[#FFFBF9]">
+                          {unreadAlerts.length} New
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-[11px] text-[#78523B]">
+                      {unreadAlerts.length > 0
+                        ? `Owner Admin uploaded ${unreadAlerts.length} new piece${unreadAlerts.length === 1 ? '' : 's'} ready to add to ${activeReseller.boutiqueName}.`
+                        : 'Get notified instantly whenever Luxuraa Admin uploads new jewellery.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {notifPermission !== 'unsupported' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const result = await requestNotificationPermission();
+                        setNotifPermission(result);
+                      }}
+                      className={`min-h-[34px] px-3 py-1.5 text-xs font-medium border cursor-pointer ${
+                        notifPermission === 'granted'
+                          ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'
+                          : 'border-[#DFC1B4] bg-[#FDF5F2] text-[#522B14] hover:border-[#8C5A2B]'
+                      }`}
+                    >
+                      {notifPermission === 'granted'
+                        ? 'Browser Alerts Active'
+                        : notifPermission === 'denied'
+                          ? 'Alerts Blocked in Browser'
+                          : 'Enable Browser Alerts'}
+                    </button>
+                  )}
+                  {unreadAlerts.length > 0 && onMarkAllNotificationsRead && (
+                    <button
+                      type="button"
+                      onClick={() => onMarkAllNotificationsRead(activeReseller.id)}
+                      className="min-h-[34px] px-3 py-1.5 text-xs text-[#78523B] hover:text-[#522B14] underline cursor-pointer"
+                    >
+                      Mark All Read
+                    </button>
+                  )}
+                  {resellerAlerts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAlertsPanel((prev) => !prev)}
+                      className="min-h-[34px] px-3 py-1.5 text-xs border border-[#DFC1B4] text-[#522B14] hover:border-[#8C5A2B] cursor-pointer"
+                    >
+                      {showAlertsPanel ? 'Hide Alerts' : `Show Alerts (${resellerAlerts.length})`}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {showAlertsPanel && unreadAlerts.length > 0 && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-[#EFE0D8]">
+                  {unreadAlerts.slice(0, 4).map((alert) => {
+                    const isAdded = listingMap.has(alert.productId);
+                    const quickSellingPrice =
+                      alert.suggestedRetail > alert.resellerBasePrice
+                        ? alert.suggestedRetail
+                        : roundCurrency(alert.resellerBasePrice + 150);
+                    return (
+                      <div
+                        key={alert.id}
+                        className="flex items-center justify-between gap-3 bg-[#FDF5F2] border border-[#E4C8BC] p-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-12 h-12 shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#DFC1B4]">
+                            <ResilientImage
+                              src={alert.image}
+                              alt={alert.productName}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-[11px] text-[#8C5A2B]">
+                              New · {alert.category} · {alert.sku}
+                            </p>
+                            <p className="text-xs font-medium text-[#522B14] truncate">
+                              {alert.productName}
+                            </p>
+                            <p className="text-[11px] text-[#6E4934] tabular-nums">
+                              Luxuraa Price: {formatCurrency(alert.resellerBasePrice)} · {alert.createdAt}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isAdded ? (
+                            <span className="px-2.5 py-1 text-[11px] font-medium bg-[#F0FDF4] border border-[#BBF7D0] text-[#15803D]">
+                              In My Store
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onToggleListing(activeReseller.id, alert.productId, quickSellingPrice);
+                                onMarkNotificationRead?.(alert.id, activeReseller.id);
+                              }}
+                              className="px-2.5 py-1.5 text-[11px] font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] cursor-pointer whitespace-nowrap"
+                            >
+                              + Add to Store
+                            </button>
+                          )}
+                          {onMarkNotificationRead && (
+                            <button
+                              type="button"
+                              onClick={() => onMarkNotificationRead(alert.id, activeReseller.id)}
+                              aria-label={`Dismiss ${alert.productName} alert`}
+                              className="text-[11px] text-[#78523B] hover:text-[#522B14] underline cursor-pointer"
+                            >
+                              Dismiss
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
 
             {/* Clean 4-Tab Dashboard Navigation */}
             <div className="flex items-center gap-6 border-b border-[#E4C8BC] overflow-x-auto">
@@ -2260,15 +2434,23 @@ export function ResellerPortal({
                       </label>
                       <select
                         id="mo-finish"
-                        value={manualFinish}
+                        value={
+                          selectedManualPiece.finishes.length > 0
+                            ? manualFinish
+                            : 'Standard'
+                        }
                         onChange={(e) => setManualFinish(e.target.value as FinishName)}
                         className="w-full min-h-[42px] px-3 py-2 text-sm bg-[#FFFDFC] border border-[#DFC1B4] text-[#522B14]"
                       >
-                        {selectedManualPiece.finishes.map((f) => (
-                          <option key={f.name} value={f.name}>
-                            {f.name}
-                          </option>
-                        ))}
+                        {selectedManualPiece.finishes.length > 0 ? (
+                          selectedManualPiece.finishes.map((f) => (
+                            <option key={f.name} value={f.name}>
+                              {f.name}
+                            </option>
+                          ))
+                        ) : (
+                          <option value="Standard">Standard</option>
+                        )}
                       </select>
                     </div>
                     <div>

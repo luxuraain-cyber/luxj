@@ -1,5 +1,6 @@
 import {useEffect} from 'react';
 import {createRoot} from 'react-dom/client';
+import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
 import {AuthProvider} from './context/AuthContext';
 import './index.css';
@@ -55,6 +56,10 @@ function SupabasePopupCallbackBridge() {
 
 const normalizedPath = window.location.pathname.replace(/\/+$/, '');
 const isPopupCallback = normalizedPath === '/auth/supabase-callback' && Boolean(window.opener);
+
+if (!isPopupCallback && 'serviceWorker' in navigator) {
+  registerSW({immediate: true});
+}
 
 createRoot(document.getElementById('root')!).render(
   isPopupCallback ? (

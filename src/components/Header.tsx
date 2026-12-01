@@ -1,6 +1,7 @@
 import {ShoppingBag, User} from 'lucide-react';
 import {BRAND_LOGO, BRAND_NAME} from '../data/catalog';
 import type {AppView} from '../types';
+import {PWAInstallButton} from './PWAInstallPrompt';
 
 interface HeaderProps {
   activeView: AppView;
@@ -12,6 +13,7 @@ interface HeaderProps {
   onOpenAuth?: (mode?: 'signin' | 'signup') => void;
   isSignedIn?: boolean;
   authLabel?: string;
+  resellerUnreadCount?: number;
 }
 
 export function Header({
@@ -24,6 +26,7 @@ export function Header({
   onOpenAuth,
   isSignedIn = false,
   authLabel = 'Sign In',
+  resellerUnreadCount = 0,
 }: HeaderProps) {
   return (
     <header className="sticky top-0 z-40 h-16 bg-[#FDF5F2]/94 backdrop-blur-md border-b border-[#E6C9BD]">
@@ -81,13 +84,21 @@ export function Header({
               onSelectView('reseller');
               window.scrollTo({top: 0, behavior: 'smooth'});
             }}
-            className={`py-1 border-b transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`py-1 border-b transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
               activeView === 'reseller'
                 ? 'border-[#B6824B] text-[#522B14] font-medium'
                 : 'border-transparent hover:border-[#B6824B] hover:text-[#522B14]'
             }`}
           >
-            Resellers
+            <span>Resellers</span>
+            {resellerUnreadCount > 0 && (
+              <span
+                title={`${resellerUnreadCount} new jewellery alert${resellerUnreadCount === 1 ? '' : 's'}`}
+                className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-semibold bg-[#5A3118] text-[#FFFBF9] rounded-full tabular-nums"
+              >
+                {resellerUnreadCount}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -119,8 +130,9 @@ export function Header({
           </button>
         </nav>
 
-        {/* Zone 3: Account & primary action */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        {/* Zone 3: Install PWA, Account & primary action */}
+        <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton />
           {onOpenAuth &&
             (isSignedIn ? (
               <button
