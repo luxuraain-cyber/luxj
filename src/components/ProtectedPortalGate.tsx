@@ -23,8 +23,9 @@ const PORTAL_COPY = {
       'Sign in with a Luxuraa wholesaler / manufacturer account (or Super Admin) to submit jewellery pieces and track settlements.',
   },
   admin: {
-    title: 'Luxuraa Super Admin Control Center',
-    description: `Restricted exclusively to Super Admin (${SUPER_ADMIN_EMAIL}) for partner approvals, central pricing, packing, fulfilment, and payouts.`,
+    title: 'Luxuraa Owner Admin Control Center',
+    description:
+      'Restricted exclusively to the verified Luxuraa owner account for partner approvals, central pricing, packing, fulfilment, and payouts.',
   },
 };
 
@@ -142,7 +143,7 @@ export function ProtectedPortalGate({
               onClick={() => onOpenAuth('signup')}
               className="min-h-[44px] px-5 py-2.5 text-sm font-medium border border-[#B6824B] text-[#522B14] hover:bg-[#FDF5F2] transition-colors cursor-pointer"
             >
-              {portal === 'admin' ? 'Create Super Admin Login' : 'Partner Sign Up'}
+              Partner Sign Up
             </button>
             <button
               type="button"
@@ -157,13 +158,12 @@ export function ProtectedPortalGate({
     );
   }
 
-  // Admin portal authorization
+  // Admin portal authorization — strictly locked to luxuraain@gmail.com
   if (portal === 'admin') {
-    if (isAdmin || isFulfilmentStaff) {
+    const isBootstrapEmail = (user.email ?? '').trim().toLowerCase() === SUPER_ADMIN_EMAIL;
+    if (isBootstrapEmail && (isAdmin || isFulfilmentStaff)) {
       return <>{children}</>;
     }
-
-    const isBootstrapEmail = (user.email ?? '').trim().toLowerCase() === SUPER_ADMIN_EMAIL;
 
     const handleActivateSuperAdmin = async () => {
       setActivatingAdmin(true);
@@ -197,7 +197,7 @@ export function ProtectedPortalGate({
             <p className="mt-2.5 text-sm text-[#6E4934] leading-relaxed">
               {isBootstrapEmail
                 ? `You are signed in as ${SUPER_ADMIN_EMAIL}. Click below to complete one-time server verification and unlock Owner Admin access.`
-                : `Your signed-in account (${user.email}) is not authorized for Owner Admin access. This portal is strictly reserved for ${SUPER_ADMIN_EMAIL}.`}
+                : `Your signed-in account (${user.email}) is not authorized for Owner Admin access.`}
             </p>
           </div>
 

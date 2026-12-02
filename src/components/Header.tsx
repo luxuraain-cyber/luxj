@@ -14,6 +14,7 @@ interface HeaderProps {
   isSignedIn?: boolean;
   authLabel?: string;
   resellerUnreadCount?: number;
+  canAccessAdmin?: boolean;
 }
 
 export function Header({
@@ -27,6 +28,7 @@ export function Header({
   isSignedIn = false,
   authLabel = 'Sign In',
   resellerUnreadCount = 0,
+  canAccessAdmin = false,
 }: HeaderProps) {
   return (
     <header className="sticky top-0 z-40 h-16 bg-[#FDF5F2]/94 backdrop-blur-md border-b border-[#E6C9BD]">
@@ -114,20 +116,22 @@ export function Header({
           >
             Suppliers
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              onSelectView('admin');
-              window.scrollTo({top: 0, behavior: 'smooth'});
-            }}
-            className={`py-1 border-b transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
-              activeView === 'admin'
-                ? 'border-[#B6824B] text-[#522B14] font-medium'
-                : 'border-transparent hover:border-[#B6824B] hover:text-[#522B14]'
-            }`}
-          >
-            Owner Admin
-          </button>
+          {canAccessAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectView('admin');
+                window.scrollTo({top: 0, behavior: 'smooth'});
+              }}
+              className={`py-1 border-b transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeView === 'admin'
+                  ? 'border-[#B6824B] text-[#522B14] font-medium'
+                  : 'border-transparent hover:border-[#B6824B] hover:text-[#522B14]'
+              }`}
+            >
+              Owner Admin
+            </button>
+          )}
         </nav>
 
         {/* Zone 3: Install PWA, Account & primary action */}

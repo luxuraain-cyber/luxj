@@ -54,6 +54,7 @@ import {Header} from './components/Header';
 import {ResilientImage} from './components/ResilientImage';
 import {OfflineIndicator, PWAInstallBanner} from './components/PWAInstallPrompt';
 import {useAuth} from './context/AuthContext';
+import {SUPER_ADMIN_EMAIL} from './lib/supabase';
 
 const ProductDetailModal = lazy(() =>
   import('./components/ProductDetailModal').then((m) => ({default: m.ProductDetailModal}))
@@ -364,7 +365,17 @@ export default function App() {
   const [salonModalMode, setSalonModalMode] = useState<'consultation' | 'care' | null>(null);
   const [pendingScrollSection, setPendingScrollSection] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const {user, profile, isPasswordRecovery} = useAuth();
+  const {user, profile, loading: authLoading, isPasswordRecovery} = useAuth();
+  const canAccessAdmin = useMemo(
+    () => Boolean(user?.email && user.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL),
+    [user?.email]
+  );
+
+  useEffect(() => {
+    if (!authLoading && activeView === 'admin' && !canAccessAdmin) {
+      setActiveView('storefront');
+    }
+  }, [activeView, authLoading, canAccessAdmin]);
 
   const openAuthModal = (mode: 'signin' | 'signup' = 'signin') => {
     setAuthModalMode(mode);
@@ -561,6 +572,10 @@ export default function App() {
   };
 
   const handleSelectView = (view: AppView) => {
+    if (view === 'admin' && !canAccessAdmin) {
+      setActiveView('storefront');
+      return;
+    }
     if (view === 'storefront' && activeView !== 'storefront') {
       updateBoutiqueUrl(null);
     }
@@ -1797,6 +1812,7 @@ export default function App() {
         isSignedIn={Boolean(user)}
         authLabel={headerAuthLabel}
         resellerUnreadCount={activeResellerUnreadCount}
+        canAccessAdmin={canAccessAdmin}
       />
 
       {/* Mobile non-sticky view switcher */}
@@ -1806,7 +1822,7 @@ export default function App() {
             {id: 'storefront', label: 'Store'},
             {id: 'reseller', label: 'Resellers'},
             {id: 'supplier', label: 'Suppliers'},
-            {id: 'admin', label: 'Admin'},
+            ...(canAccessAdmin ? ([{id: 'admin', label: 'Admin'}] as const) : []),
           ] as const
         ).map((tab) => (
           <button
@@ -1927,7 +1943,7 @@ export default function App() {
             />
           </ProtectedPortalGate>
         </Suspense>
-      ) : activeView === 'admin' ? (
+      ) : activeView === 'admin' && canAccessAdmin ? (
         <Suspense fallback={portalFallback}>
           <ProtectedPortalGate
             portal="admin"
@@ -2044,7 +2060,7 @@ export default function App() {
                           {formatCurrency(heroSpotlightPiece.price)}
                         </span>
                       </button>
-                    ) : (
+                    ) : canAccessAdmin ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -2055,7 +2071,7 @@ export default function App() {
                       >
                         <span>List Products in Owner Admin</span>
                       </button>
-                    )}
+                    ) : null}
                   </div>
                 </div>
 
@@ -2242,12 +2258,14 @@ export default function App() {
                 </p>
                 <p className="text-sm text-[#78523B]">
                   {activeBoutique && storefrontPieces.length === 0
-                    ? 'Open the Reseller Portal or Owner Admin to add pieces to this store page.'
+                    ? 'Open the Reseller Portal to add pieces to this store page.'
                     : storefrontPieces.length === 0
-                      ? 'Open Owner Admin to list your first piece with categories, sub-categories, variants, attributes, and tags.'
+                      ? canAccessAdmin
+                        ? 'Open Owner Admin to list your first piece with categories, sub-categories, variants, attributes, and tags.'
+                        : 'New curated artificial jewellery pieces are arriving shortly.'
                       : 'Reset your search or explore another jewellery category.'}
                 </p>
-                {storefrontPieces.length === 0 && !activeBoutique ? (
+                {storefrontPieces.length === 0 && !activeBoutique && canAccessAdmin ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -2258,7 +2276,7 @@ export default function App() {
                   >
                     Open Owner Admin
                   </button>
-                ) : activeBoutique && storefrontPieces.length === 0 ? (
+                ) : storefrontPieces.length === 0 && !activeBoutique ? null : activeBoutique && storefrontPieces.length === 0 ? (
                   <button
                     type="button"
                     onClick={handleOpenMainStorefront}
@@ -2498,18 +2516,20 @@ export default function App() {
                         Manufacturer & Wholesaler Partner Portal
                       </button>
                     </li>
-                    <li>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveView('admin');
-                          window.scrollTo({top: 0, behavior: 'smooth'});
-                        }}
-                        className="hover:text-[#522B14] transition-colors cursor-pointer"
-                      >
-                        Owner Admin — Approvals, Packing & Payouts
-                      </button>
-                    </li>
+                    {canAccessAdmin && (
+                      <li>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveView('admin');
+                            window.scrollTo({top: 0, behavior: 'smooth'});
+                          }}
+                          className="hover:text-[#522B14] transition-colors cursor-pointer"
+                        >
+                          Owner Admin — Approvals, Packing & Payouts
+                        </button>
+                      </li>
+                    )}
                     <li>
                       <button
                         type="button"

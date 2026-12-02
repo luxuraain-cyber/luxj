@@ -289,9 +289,8 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
           {!user && mode !== 'update-password' && (
             <>
               <p className="mb-4 px-3.5 py-2.5 text-xs bg-[#FDF5F2] border border-[#E4C8BC] text-[#6E4934] leading-relaxed">
-                Customers shop and buy directly on the storefront with no account required. Login is
-                only for Resellers, Wholesalers / Manufacturers, and Super Admin (
-                <span className="font-medium text-[#522B14]">{SUPER_ADMIN_EMAIL}</span>).
+                Customers shop and buy directly on the storefront with no account required. Partner
+                login is for Resellers and Wholesalers / Manufacturers.
               </p>
               <div className="grid grid-cols-2 border border-[#E4C8BC] mb-5 text-xs">
                 <button
