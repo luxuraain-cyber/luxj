@@ -65,6 +65,26 @@ const googleExchangeSchema = z.object({
 
 const resellerStoreInputSchema = z.object({
   ownerName: z.string().trim().min(1).max(120),
+  email: z.string().trim().email().max(254).optional(),
+  boutiqueName: z.string().trim().min(2).max(100),
+  slug: z.string().trim().min(2).max(60).optional(),
+  createNew: z.boolean().optional(),
+  customDomain: z.string().trim().max(120).optional(),
+  storeTagline: z.string().trim().max(240).optional(),
+  whatsappNumber: z.string().trim().max(40).optional(),
+  bankDetails: z
+    .object({
+      accountHolderName: z.string().trim().max(120).default(''),
+      bankName: z.string().trim().max(120).default(''),
+      accountNumber: z.string().trim().max(60).default(''),
+      routingOrIfsc: z.string().trim().max(40).default(''),
+    })
+    .optional(),
+});
+
+const publicResellerApplicationSchema = z.object({
+  ownerName: z.string().trim().min(1).max(120),
+  email: z.string().trim().email().max(254),
   boutiqueName: z.string().trim().min(2).max(100),
   slug: z.string().trim().min(2).max(60).optional(),
   customDomain: z.string().trim().max(120).optional(),
@@ -79,6 +99,24 @@ const resellerStoreInputSchema = z.object({
     })
     .optional(),
 });
+
+const PUBLIC_APPLICATION_WINDOW_MS = 15 * 60 * 1000;
+const PUBLIC_APPLICATION_MAX_PER_IP = 10;
+const publicApplicationRateMap = new Map<string, number[]>();
+
+function isPublicApplicationRateLimited(ipKey: string): boolean {
+  const now = Date.now();
+  const recent = (publicApplicationRateMap.get(ipKey) ?? []).filter(
+    (ts) => now - ts < PUBLIC_APPLICATION_WINDOW_MS
+  );
+  if (recent.length >= PUBLIC_APPLICATION_MAX_PER_IP) {
+    publicApplicationRateMap.set(ipKey, recent);
+    return true;
+  }
+  recent.push(now);
+  publicApplicationRateMap.set(ipKey, recent);
+  return false;
+}
 
 const adminCreateResellerSchema = z.object({
   ownerName: z.string().trim().min(1).max(120),
@@ -591,11 +629,12 @@ export async function updatePasswordResult(
 async function createOrLinkResellerStoreForUser(
   admin: ReturnType<typeof getSupabaseAdmin>,
   params: {
-    userId: string;
+    userId: string | null;
     email: string;
     ownerName: string;
     boutiqueName: string;
     slug?: string;
+    createNew?: boolean;
     customDomain?: string;
     storeTagline?: string;
     whatsappNumber?: string;
@@ -629,25 +668,27 @@ async function createOrLinkResellerStoreForUser(
     created_at: string;
   } | null = null;
 
-  const byUserRes = await admin
-    .from('reseller_profiles')
-    .select(rpSelectFull)
-    .eq('user_id', params.userId)
-    .maybeSingle();
-
-  if (byUserRes.error && isMissingColumnError(byUserRes.error)) {
-    supportsExtendedProfileCols = false;
-    const baseByUser = await admin
+  if (params.userId && !params.createNew) {
+    const byUserRes = await admin
       .from('reseller_profiles')
-      .select(rpSelectBase)
+      .select(rpSelectFull)
       .eq('user_id', params.userId)
       .maybeSingle();
-    profileRow = baseByUser.data ?? null;
-  } else {
-    profileRow = byUserRes.data ?? null;
+
+    if (byUserRes.error && isMissingColumnError(byUserRes.error)) {
+      supportsExtendedProfileCols = false;
+      const baseByUser = await admin
+        .from('reseller_profiles')
+        .select(rpSelectBase)
+        .eq('user_id', params.userId)
+        .maybeSingle();
+      profileRow = baseByUser.data ?? null;
+    } else {
+      profileRow = byUserRes.data ?? null;
+    }
   }
 
-  if (!profileRow && cleanEmail && supportsExtendedProfileCols) {
+  if (!profileRow && cleanEmail && supportsExtendedProfileCols && !params.createNew) {
     const {data: unclaimedByEmail, error: unclaimedErr} = await admin
       .from('reseller_profiles')
       .select(rpSelectFull)
@@ -657,13 +698,17 @@ async function createOrLinkResellerStoreForUser(
     if (unclaimedErr && isMissingColumnError(unclaimedErr)) {
       supportsExtendedProfileCols = false;
     } else if (unclaimedByEmail) {
-      const {data: linked} = await admin
-        .from('reseller_profiles')
-        .update({user_id: params.userId})
-        .eq('id', unclaimedByEmail.id)
-        .select(rpSelectFull)
-        .single();
-      profileRow = linked ?? unclaimedByEmail;
+      if (params.userId) {
+        const {data: linked} = await admin
+          .from('reseller_profiles')
+          .update({user_id: params.userId})
+          .eq('id', unclaimedByEmail.id)
+          .select(rpSelectFull)
+          .single();
+        profileRow = linked ?? unclaimedByEmail;
+      } else {
+        profileRow = unclaimedByEmail;
+      }
     }
   }
 
@@ -782,6 +827,20 @@ async function createOrLinkResellerStoreForUser(
     const storeUpdate: Record<string, unknown> = {
       store_name: params.boutiqueName.trim(),
     };
+    if (params.slug) {
+      const desiredSlug = sanitizeStoreSlug(params.slug);
+      if (desiredSlug !== storeRow.slug) {
+        const {data: slugTaken} = await admin
+          .from('reseller_stores')
+          .select('id')
+          .eq('slug', desiredSlug)
+          .neq('id', storeRow.id)
+          .maybeSingle();
+        if (!slugTaken) {
+          storeUpdate.slug = desiredSlug;
+        }
+      }
+    }
     if (params.storeTagline !== undefined) {
       storeUpdate.tagline = params.storeTagline.trim();
     }
@@ -806,7 +865,7 @@ async function createOrLinkResellerStoreForUser(
 
   return {
     id: profileRow.id,
-    userId: params.userId,
+    userId: profileRow.user_id ?? undefined,
     ownerName: params.ownerName.trim(),
     email: cleanEmail,
     boutiqueName: storeRow.store_name,
@@ -998,12 +1057,141 @@ export async function upsertMyResellerStoreResult(
       {onConflict: 'user_id,role', ignoreDuplicates: true}
     );
 
+    const targetEmail = (parsed.data.email || cleanEmail).trim().toLowerCase();
+    const {data: existingUserStore} = await admin
+      .from('reseller_profiles')
+      .select('id')
+      .eq('user_id', authUser.id)
+      .maybeSingle();
+
+    const shouldCreateUnclaimedAdditional =
+      Boolean(existingUserStore) &&
+      (Boolean(parsed.data.createNew) || targetEmail !== cleanEmail);
+
+    let store: Awaited<ReturnType<typeof createOrLinkResellerStoreForUser>>;
+    if (shouldCreateUnclaimedAdditional) {
+      try {
+        store = await createOrLinkResellerStoreForUser(admin, {
+          userId: null,
+          email: targetEmail,
+          ownerName: parsed.data.ownerName,
+          boutiqueName: parsed.data.boutiqueName,
+          slug: parsed.data.slug,
+          createNew: true,
+          customDomain: parsed.data.customDomain,
+          storeTagline: parsed.data.storeTagline,
+          whatsappNumber: parsed.data.whatsappNumber,
+          bankDetails: parsed.data.bankDetails,
+        });
+      } catch {
+        // Fallback if remote schema still enforces NOT NULL on reseller_profiles.user_id
+        store = await createOrLinkResellerStoreForUser(admin, {
+          userId: authUser.id,
+          email: targetEmail,
+          ownerName: parsed.data.ownerName,
+          boutiqueName: parsed.data.boutiqueName,
+          slug: parsed.data.slug,
+          customDomain: parsed.data.customDomain,
+          storeTagline: parsed.data.storeTagline,
+          whatsappNumber: parsed.data.whatsappNumber,
+          bankDetails: parsed.data.bankDetails,
+        });
+      }
+    } else {
+      store = await createOrLinkResellerStoreForUser(admin, {
+        userId: authUser.id,
+        email: targetEmail,
+        ownerName: parsed.data.ownerName,
+        boutiqueName: parsed.data.boutiqueName,
+        slug: parsed.data.slug,
+        customDomain: parsed.data.customDomain,
+        storeTagline: parsed.data.storeTagline,
+        whatsappNumber: parsed.data.whatsappNumber,
+        bankDetails: parsed.data.bankDetails,
+      });
+    }
+
+    return {
+      status: 201,
+      body: {
+        ok: true,
+        store: {...store, listings: []},
+      },
+    };
+  } catch (err) {
+    return {
+      status: 500,
+      body: {
+        error: err instanceof Error ? err.message : 'Unable to save your reseller store right now.',
+      },
+    };
+  }
+}
+
+export async function submitPublicResellerApplicationResult(
+  payload: unknown,
+  clientIp?: string
+): Promise<ServiceResult> {
+  if (isPublicApplicationRateLimited((clientIp || 'unknown').trim() || 'unknown')) {
+    return {
+      status: 429,
+      body: {
+        error: 'Too many store applications from this connection. Please wait a few minutes and try again.',
+      },
+    };
+  }
+
+  const parsed = publicResellerApplicationSchema.safeParse(payload);
+  if (!parsed.success) {
+    return {
+      status: 400,
+      body: {
+        error: 'Please enter a valid owner name, email address, and store name.',
+        details: parsed.error.flatten().fieldErrors,
+      },
+    };
+  }
+
+  if (!isServerSupabaseConfigured()) {
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        persistedLocallyOnly: true,
+      },
+    };
+  }
+
+  try {
+    const admin = getSupabaseAdmin();
+    const cleanEmail = parsed.data.email.trim().toLowerCase();
+
+    // Never allow unauthenticated calls to overwrite an existing claimed store for the same email
+    const {data: existingByEmail, error: emailLookupErr} = await admin
+      .from('reseller_profiles')
+      .select('id, user_id')
+      .eq('owner_email', cleanEmail)
+      .limit(1)
+      .maybeSingle();
+
+    if (!emailLookupErr && existingByEmail) {
+      return {
+        status: 409,
+        body: {
+          code: 'store_exists',
+          error:
+            'A store application with this email already exists. Sign in with this email to view or manage it.',
+        },
+      };
+    }
+
     const store = await createOrLinkResellerStoreForUser(admin, {
-      userId: authUser.id,
+      userId: null,
       email: cleanEmail,
       ownerName: parsed.data.ownerName,
       boutiqueName: parsed.data.boutiqueName,
       slug: parsed.data.slug,
+      createNew: true,
       customDomain: parsed.data.customDomain,
       storeTagline: parsed.data.storeTagline,
       whatsappNumber: parsed.data.whatsappNumber,
@@ -1018,10 +1206,19 @@ export async function upsertMyResellerStoreResult(
       },
     };
   } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.toLowerCase().includes('not-null') || msg.toLowerCase().includes('user_id')) {
+      return {
+        status: 400,
+        body: {
+          error: 'Please sign in or create your partner account first to submit this store to Owner Admin.',
+        },
+      };
+    }
     return {
       status: 500,
       body: {
-        error: err instanceof Error ? err.message : 'Unable to save your reseller store right now.',
+        error: msg || 'Unable to submit your reseller application right now.',
       },
     };
   }

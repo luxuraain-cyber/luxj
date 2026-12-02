@@ -13,6 +13,7 @@ import {
   localSignUpResult,
   logoutResult,
   registerIntentResult,
+  submitPublicResellerApplicationResult,
   updatePasswordResult,
   updateProfileResult,
   upsertMyResellerStoreResult,
@@ -171,6 +172,23 @@ authRouter.post('/reseller-store', requireAuth, async (req: AuthRequest, res: Re
     res.status(result.status).json(result.body);
   } catch (err) {
     handleRouteError(res, err, 'Unable to save reseller store.');
+  }
+});
+
+/**
+ * POST /api/auth/reseller-application
+ * Submits a new pending reseller storefront application from the public Resellers portal.
+ */
+authRouter.post('/reseller-application', async (req: Request, res: Response) => {
+  try {
+    const clientIp =
+      (typeof req.headers['x-forwarded-for'] === 'string'
+        ? req.headers['x-forwarded-for'].split(',')[0]
+        : req.ip) || 'unknown';
+    const result = await submitPublicResellerApplicationResult(req.body, clientIp);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    handleRouteError(res, err, 'Unable to submit reseller application.');
   }
 });
 

@@ -494,6 +494,7 @@ export default function App() {
 
   const resellersRef = useRef<ResellerAccount[]>(resellers);
   resellersRef.current = resellers;
+  const attemptedBackfillIdsRef = useRef<Set<string>>(new Set());
 
   const refreshAdminResellers = useCallback(
     async (options?: {quiet?: boolean}): Promise<boolean> => {
@@ -568,12 +569,119 @@ export default function App() {
   }, [signedInPartnerStoreId]);
 
   useEffect(() => {
-    if (!user?.id) return;
-    const userEmail = (user.email ?? '').trim().toLowerCase();
+    if (authLoading) return;
     let cancelled = false;
 
+    if (!user?.id) {
+      const localPendingStores = resellersRef.current.filter(
+        (r) =>
+          !UUID_REGEX.test(r.id) &&
+          r.id !== 'res-catu' &&
+          !attemptedBackfillIdsRef.current.has(r.id)
+      );
+      if (localPendingStores.length === 0) return;
+
+      void (async () => {
+        for (const localStore of localPendingStores.slice(0, 3)) {
+          if (cancelled) return;
+          attemptedBackfillIdsRef.current.add(localStore.id);
+          try {
+            const syncRes = await fetch('/api/auth/reseller-application', {
+              method: 'POST',
+              headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({
+                ownerName: localStore.ownerName || 'Seller',
+                email: localStore.email,
+                boutiqueName: localStore.boutiqueName,
+                ...(localStore.slug.trim().length >= 2 ? {slug: localStore.slug.trim()} : {}),
+                ...(localStore.customDomain ? {customDomain: localStore.customDomain} : {}),
+                ...(localStore.storeTagline ? {storeTagline: localStore.storeTagline} : {}),
+                ...(localStore.whatsappNumber
+                  ? {whatsappNumber: localStore.whatsappNumber}
+                  : {}),
+                bankDetails: localStore.bankDetails,
+              }),
+            });
+            const syncPayload = (await syncRes.json().catch(() => ({}))) as {
+              ok?: boolean;
+              store?: Parameters<typeof mapServerStoreToResellerAccount>[0];
+            };
+            if (syncRes.ok && syncPayload.ok && syncPayload.store && !cancelled) {
+              const syncedStore = syncPayload.store;
+              setResellers((prev) =>
+                prev.map((r) =>
+                  r.id === localStore.id ? mapServerStoreToResellerAccount(syncedStore, r) : r
+                )
+              );
+              setActiveResellerId((curr) => (curr === localStore.id ? syncedStore.id : curr));
+            }
+          } catch {
+            // Keep local store on transient error
+          }
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const userEmail = (user.email ?? '').trim().toLowerCase();
+
     if (canAccessAdmin) {
-      void refreshAdminResellers({quiet: true});
+      const localUnsyncedForAdmin = resellersRef.current.filter(
+        (r) =>
+          !UUID_REGEX.test(r.id) &&
+          r.id !== 'res-catu' &&
+          !attemptedBackfillIdsRef.current.has(r.id)
+      );
+
+      void (async () => {
+        if (localUnsyncedForAdmin.length > 0) {
+          const token = await getAccessToken();
+          if (token && !cancelled) {
+            for (const localStore of localUnsyncedForAdmin.slice(0, 3)) {
+              attemptedBackfillIdsRef.current.add(localStore.id);
+              try {
+                const syncRes = await fetch('/api/auth/reseller-store', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                  },
+                  body: JSON.stringify({
+                    ownerName: localStore.ownerName || 'Seller',
+                    email: localStore.email,
+                    boutiqueName: localStore.boutiqueName,
+                    createNew: true,
+                    ...(localStore.slug.trim().length >= 2 ? {slug: localStore.slug.trim()} : {}),
+                    ...(localStore.customDomain ? {customDomain: localStore.customDomain} : {}),
+                    bankDetails: localStore.bankDetails,
+                  }),
+                });
+                const syncPayload = (await syncRes.json().catch(() => ({}))) as {
+                  ok?: boolean;
+                  store?: Parameters<typeof mapServerStoreToResellerAccount>[0];
+                };
+                if (syncRes.ok && syncPayload.ok && syncPayload.store && !cancelled) {
+                  const syncedStore = syncPayload.store;
+                  setResellers((prev) =>
+                    prev.map((r) =>
+                      r.id === localStore.id ? mapServerStoreToResellerAccount(syncedStore, r) : r
+                    )
+                  );
+                }
+              } catch {
+                // Ignore transient error
+              }
+            }
+          }
+        }
+        if (!cancelled) {
+          void refreshAdminResellers({quiet: true});
+        }
+      })();
+
       const handleFocusOrVisible = () => {
         if (document.visibilityState === 'visible') {
           void refreshAdminResellers({quiet: true});
@@ -719,13 +827,20 @@ export default function App() {
           const existingIdx = prev.findIndex(
             (r) =>
               r.id === storePayload.id ||
-              (storePayload.userId && r.userId === storePayload.userId) ||
-              (userEmail && r.email.trim().toLowerCase() === userEmail)
+              (storePayload.slug && r.slug.trim().toLowerCase() === storePayload.slug.trim().toLowerCase()) ||
+              (storePayload.userId && r.userId === storePayload.userId && !r.id.startsWith('res-')) ||
+              (userEmail &&
+                r.email.trim().toLowerCase() === userEmail &&
+                prev.filter((x) => x.email.trim().toLowerCase() === userEmail).length <= 1)
           );
           const existing = existingIdx >= 0 ? prev[existingIdx] : undefined;
           const mapped = mapServerStoreToResellerAccount(storePayload, existing);
           const preservedMapped =
-            localUnsyncedMatch && localHasBank && !serverHasBank
+            localUnsyncedMatch &&
+            existingIdx >= 0 &&
+            prev[existingIdx].id === localUnsyncedMatch.id &&
+            localHasBank &&
+            !serverHasBank
               ? {
                   ...mapped,
                   bankDetails: localUnsyncedMatch.bankDetails,
@@ -740,6 +855,51 @@ export default function App() {
           return [preservedMapped, ...prev];
         });
         setActiveResellerId(storePayload.id);
+
+        // Also backfill any additional local-only non-UUID stores (e.g. second store submitted locally)
+        const extraLocalStores = resellersRef.current.filter(
+          (r) =>
+            !UUID_REGEX.test(r.id) &&
+            r.id !== 'res-catu' &&
+            r.slug.trim().toLowerCase() !== storePayload.slug.trim().toLowerCase() &&
+            !attemptedBackfillIdsRef.current.has(r.id)
+        );
+        for (const extraStore of extraLocalStores.slice(0, 2)) {
+          if (cancelled) break;
+          attemptedBackfillIdsRef.current.add(extraStore.id);
+          try {
+            const extraRes = await fetch('/api/auth/reseller-store', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                ownerName: extraStore.ownerName || 'Seller',
+                email: extraStore.email,
+                boutiqueName: extraStore.boutiqueName,
+                createNew: true,
+                ...(extraStore.slug.trim().length >= 2 ? {slug: extraStore.slug.trim()} : {}),
+                ...(extraStore.customDomain ? {customDomain: extraStore.customDomain} : {}),
+                bankDetails: extraStore.bankDetails,
+              }),
+            });
+            const extraPayload = (await extraRes.json().catch(() => ({}))) as {
+              ok?: boolean;
+              store?: Parameters<typeof mapServerStoreToResellerAccount>[0];
+            };
+            if (extraRes.ok && extraPayload.ok && extraPayload.store && !cancelled) {
+              const syncedExtra = extraPayload.store;
+              setResellers((prev) =>
+                prev.map((r) =>
+                  r.id === extraStore.id ? mapServerStoreToResellerAccount(syncedExtra, r) : r
+                )
+              );
+            }
+          } catch {
+            // Keep local copy on transient failure
+          }
+        }
       } catch {
         // Non-blocking sync fallback to local state
       }
@@ -748,7 +908,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeResellerId, activeView, canAccessAdmin, getAccessToken, profile?.full_name, refreshAdminResellers, showToast, user?.email, user?.id]);
+  }, [activeResellerId, activeView, authLoading, canAccessAdmin, getAccessToken, profile?.full_name, refreshAdminResellers, showToast, user?.email, user?.id]);
 
   const openAuthModal = (mode: 'signin' | 'signup' = 'signin') => {
     setAuthModalMode(mode);
@@ -1355,23 +1515,30 @@ export default function App() {
     customDomain?: string;
   }) => {
     const cleanEmail = payload.email.trim().toLowerCase();
+    const cleanSlug = payload.slug.trim().toLowerCase();
     const cleanedDomain = payload.customDomain ? normalizeDomain(payload.customDomain) : '';
-    const existingMatch = resellers.find(
+    const existingSameStore = resellers.find(
+      (r) =>
+        r.slug.trim().toLowerCase() === cleanSlug &&
+        ((user?.id && r.userId === user.id) || r.email.trim().toLowerCase() === cleanEmail)
+    );
+    const hasPriorStoreForUserOrEmail = resellers.some(
       (r) => (user?.id && r.userId === user.id) || r.email.trim().toLowerCase() === cleanEmail
     );
-    const localId = existingMatch?.id ?? `res-${Date.now()}`;
+    const isAdditionalStore = Boolean(!existingSameStore && hasPriorStoreForUserOrEmail);
+    const localId = existingSameStore?.id ?? `res-${Date.now()}`;
     const newAccount: ResellerAccount = {
       id: localId,
-      userId: user?.id ?? existingMatch?.userId,
+      userId: isAdditionalStore ? undefined : user?.id ?? existingSameStore?.userId,
       ownerName: payload.ownerName.trim(),
       email: cleanEmail,
       boutiqueName: payload.boutiqueName.trim(),
       slug: payload.slug,
-      status: existingMatch?.status ?? 'pending_approval',
-      managedByAdmin: existingMatch?.managedByAdmin,
-      emblemUrl: existingMatch?.emblemUrl,
+      status: existingSameStore?.status ?? 'pending_approval',
+      managedByAdmin: existingSameStore?.managedByAdmin,
+      emblemUrl: existingSameStore?.emblemUrl,
       joinedAt:
-        existingMatch?.joinedAt ??
+        existingSameStore?.joinedAt ??
         new Date().toLocaleDateString('en-US', {
           month: 'short',
           day: '2-digit',
@@ -1379,13 +1546,13 @@ export default function App() {
         }),
       bankDetails: payload.bankDetails,
       payoutAccount: formatBankSummary(payload.bankDetails),
-      customDomain: cleanedDomain || existingMatch?.customDomain || '',
+      customDomain: cleanedDomain || existingSameStore?.customDomain || '',
       customDomainStatus: cleanedDomain
         ? 'pending_dns'
-        : existingMatch?.customDomainStatus ?? 'none',
-      storeTagline: existingMatch?.storeTagline,
-      whatsappNumber: existingMatch?.whatsappNumber,
-      listings: existingMatch?.listings ?? [],
+        : existingSameStore?.customDomainStatus ?? 'none',
+      storeTagline: existingSameStore?.storeTagline,
+      whatsappNumber: existingSameStore?.whatsappNumber,
+      listings: existingSameStore?.listings ?? [],
     };
     setResellers((prev) => {
       const idx = prev.findIndex((r) => r.id === localId);
@@ -1401,62 +1568,58 @@ export default function App() {
       `Seller sign-up submitted for ${newAccount.boutiqueName}! Awaiting ${BRAND_NAME} Admin approval.`
     );
 
-    if (user?.id) {
-      void (async () => {
-        try {
-          const token = await getAccessToken();
-          if (!token) return;
-          const response = await fetch('/api/auth/reseller-store', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({
-              ownerName: newAccount.ownerName,
-              boutiqueName: newAccount.boutiqueName,
-              ...(newAccount.slug.trim().length >= 2 ? {slug: newAccount.slug.trim()} : {}),
-              customDomain: cleanedDomain,
-              bankDetails: newAccount.bankDetails,
-            }),
-          });
-          const result = (await response.json().catch(() => ({}))) as {
-            ok?: boolean;
-            error?: string;
-            store?: Parameters<typeof mapServerStoreToResellerAccount>[0];
-          };
-          if (!response.ok) {
-            showToast(result.error || 'Store saved locally, but could not reach the server.');
-            return;
-          }
-          if (!result.ok || !result.store) return;
-
-          const serverStore = result.store;
-          setResellers((prev) => {
-            const idx = prev.findIndex(
-              (r) =>
-                r.id === serverStore.id ||
-                r.id === localId ||
-                (user?.id && r.userId === user.id) ||
-                r.email.trim().toLowerCase() === cleanEmail
-            );
-            const mapped = mapServerStoreToResellerAccount(
-              serverStore,
-              idx >= 0 ? prev[idx] : undefined
-            );
-            if (idx >= 0) {
-              const next = [...prev];
-              next[idx] = mapped;
-              return next;
-            }
-            return [mapped, ...prev];
-          });
-          setActiveResellerId(serverStore.id);
-        } catch {
-          // Retain local registration if network sync fails
+    void (async () => {
+      try {
+        const token = await getAccessToken();
+        const endpoint = token ? '/api/auth/reseller-store' : '/api/auth/reseller-application';
+        const headers: Record<string, string> = {'Content-Type': 'application/json'};
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
         }
-      })();
-    }
+
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            ownerName: newAccount.ownerName,
+            email: newAccount.email,
+            boutiqueName: newAccount.boutiqueName,
+            ...(token ? {createNew: isAdditionalStore} : {}),
+            ...(newAccount.slug.trim().length >= 2 ? {slug: newAccount.slug.trim()} : {}),
+            customDomain: cleanedDomain,
+            bankDetails: newAccount.bankDetails,
+          }),
+        });
+        const result = (await response.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          store?: Parameters<typeof mapServerStoreToResellerAccount>[0];
+        };
+        if (!response.ok) {
+          showToast(result.error || 'Store saved locally, but could not sync to Admin queue.');
+          return;
+        }
+        if (!result.ok || !result.store) return;
+
+        const serverStore = result.store;
+        setResellers((prev) => {
+          const idx = prev.findIndex((r) => r.id === serverStore.id || r.id === localId);
+          const mapped = mapServerStoreToResellerAccount(
+            serverStore,
+            idx >= 0 ? prev[idx] : newAccount
+          );
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = mapped;
+            return next;
+          }
+          return [mapped, ...prev];
+        });
+        setActiveResellerId(serverStore.id);
+      } catch {
+        showToast('Network issue — store saved locally, please refresh when online.');
+      }
+    })();
   };
 
   const syncAdminResellerPatch = (
