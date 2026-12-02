@@ -1,11 +1,14 @@
 import {Router, type Request, type Response} from 'express';
 import {
+  adminCreateResellerResult,
+  adminUpdateResellerResult,
   bootstrapAdminResult,
   exchangeGoogleCodeResult,
   getAuthMeResult,
   getGoogleOAuthStatusResult,
   getGoogleOAuthUrlResult,
   getMyResellerStoreResult,
+  listAdminResellersResult,
   localLoginResult,
   localSignUpResult,
   logoutResult,
@@ -168,6 +171,45 @@ authRouter.post('/reseller-store', requireAuth, async (req: AuthRequest, res: Re
     res.status(result.status).json(result.body);
   } catch (err) {
     handleRouteError(res, err, 'Unable to save reseller store.');
+  }
+});
+
+/**
+ * GET /api/auth/admin/resellers
+ * Owner Admin endpoint returning all reseller applications and stores across the platform.
+ */
+authRouter.get('/admin/resellers', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await listAdminResellersResult(req.authUser!);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    handleRouteError(res, err, 'Unable to load reseller stores.');
+  }
+});
+
+/**
+ * POST /api/auth/admin/resellers
+ * Owner Admin endpoint creating and activating a new reseller store.
+ */
+authRouter.post('/admin/resellers', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await adminCreateResellerResult(req.authUser!, req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    handleRouteError(res, err, 'Unable to create reseller store.');
+  }
+});
+
+/**
+ * PATCH /api/auth/admin/resellers/:id
+ * Owner Admin endpoint updating reseller approval status, store details, bank info, or domain status.
+ */
+authRouter.patch('/admin/resellers/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await adminUpdateResellerResult(req.authUser!, req.params.id, req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    handleRouteError(res, err, 'Unable to update reseller store.');
   }
 });
 

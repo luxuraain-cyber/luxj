@@ -223,6 +223,39 @@ function mapServerStoreToResellerAccount(
   };
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function mergeServerResellers(
+  prevList: ResellerAccount[],
+  serverRows: Parameters<typeof mapServerStoreToResellerAccount>[0][]
+): ResellerAccount[] {
+  const remainingLocal = [...prevList];
+  const merged: ResellerAccount[] = [];
+
+  for (const raw of serverRows) {
+    const cleanEmail = raw.email.trim().toLowerCase();
+    const cleanSlug = raw.slug.trim().toLowerCase();
+    const matchIdx = remainingLocal.findIndex(
+      (r) =>
+        r.id === raw.id ||
+        (raw.userId && r.userId === raw.userId) ||
+        (cleanSlug && r.slug.trim().toLowerCase() === cleanSlug) ||
+        (cleanEmail && r.email.trim().toLowerCase() === cleanEmail)
+    );
+    const existing = matchIdx >= 0 ? remainingLocal.splice(matchIdx, 1)[0] : undefined;
+    merged.push(mapServerStoreToResellerAccount(raw, existing));
+  }
+
+  // Keep any local-only stores that haven't been synced to Supabase yet
+  for (const leftover of remainingLocal) {
+    if (!merged.some((m) => m.id === leftover.id || m.slug === leftover.slug)) {
+      merged.push(leftover);
+    }
+  }
+
+  return merged;
+}
+
 function loadInitialState(): PersistedPlatformState {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -484,6 +517,25 @@ export default function App() {
       try {
         const token = await getAccessToken();
         if (!token || cancelled) return;
+
+        if (canAccessAdmin) {
+          const adminRes = await fetch('/api/auth/admin/resellers', {
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          });
+          if (adminRes.ok && !cancelled) {
+            const adminPayload = (await adminRes.json()) as {
+              ok?: boolean;
+              resellers?: Parameters<typeof mapServerStoreToResellerAccount>[0][];
+            };
+            if (adminPayload.ok && Array.isArray(adminPayload.resellers) && !cancelled) {
+              setResellers((prev) => mergeServerResellers(prev, adminPayload.resellers!));
+            }
+          }
+          return;
+        }
+
         const response = await fetch('/api/auth/reseller-store', {
           headers: {
             Authorization: `Bearer ${token}`,
@@ -524,7 +576,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [getAccessToken, user?.email, user?.id]);
+  }, [activeView, canAccessAdmin, getAccessToken, user?.email, user?.id]);
 
   const openAuthModal = (mode: 'signin' | 'signup' = 'signin') => {
     setAuthModalMode(mode);
@@ -1237,6 +1289,93 @@ export default function App() {
     }
   };
 
+  const syncAdminResellerPatch = (
+    resellerId: string,
+    patch: Record<string, unknown>,
+    resellerSnapshot?: ResellerAccount
+  ) => {
+    if (!user?.id) return;
+
+    if (canAccessAdmin && UUID_REGEX.test(resellerId)) {
+      void (async () => {
+        try {
+          const token = await getAccessToken();
+          if (!token) return;
+          const res = await fetch(`/api/auth/admin/resellers/${encodeURIComponent(resellerId)}`, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify(patch),
+          });
+          if (!res.ok) return;
+          const payload = (await res.json()) as {
+            ok?: boolean;
+            store?: Parameters<typeof mapServerStoreToResellerAccount>[0];
+          };
+          if (payload.ok && payload.store) {
+            const updatedStore = payload.store;
+            setResellers((prev) =>
+              prev.map((r) =>
+                r.id === updatedStore.id ? mapServerStoreToResellerAccount(updatedStore, r) : r
+              )
+            );
+          }
+        } catch {
+          // Retain optimistic local update on transient error
+        }
+      })();
+      return;
+    }
+
+    const userEmail = (user.email ?? '').trim().toLowerCase();
+    const isOwnStore =
+      resellerSnapshot &&
+      (resellerSnapshot.userId === user.id ||
+        (userEmail && resellerSnapshot.email.trim().toLowerCase() === userEmail));
+
+    if (isOwnStore && resellerSnapshot) {
+      void (async () => {
+        try {
+          const token = await getAccessToken();
+          if (!token) return;
+          await fetch('/api/auth/reseller-store', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              ownerName: resellerSnapshot.ownerName,
+              boutiqueName:
+                typeof patch.boutiqueName === 'string'
+                  ? patch.boutiqueName
+                  : resellerSnapshot.boutiqueName,
+              slug: typeof patch.slug === 'string' ? patch.slug : resellerSnapshot.slug,
+              customDomain:
+                typeof patch.customDomain === 'string'
+                  ? patch.customDomain
+                  : resellerSnapshot.customDomain,
+              storeTagline:
+                typeof patch.storeTagline === 'string'
+                  ? patch.storeTagline
+                  : resellerSnapshot.storeTagline,
+              whatsappNumber:
+                typeof patch.whatsappNumber === 'string'
+                  ? patch.whatsappNumber
+                  : resellerSnapshot.whatsappNumber,
+              bankDetails:
+                (patch.bankDetails as BankDetails | undefined) ?? resellerSnapshot.bankDetails,
+            }),
+          });
+        } catch {
+          // Retain local state if offline
+        }
+      })();
+    }
+  };
+
   const handleAdminCreateStore = (payload: {
     ownerName: string;
     email: string;
@@ -1253,10 +1392,11 @@ export default function App() {
     const activeApproved = products.filter(
       (p) => p.active && p.approvalStatus !== 'pending' && p.approvalStatus !== 'rejected'
     );
+    const localId = `res-${Date.now()}`;
     const newAccount: ResellerAccount = {
-      id: `res-${Date.now()}`,
+      id: localId,
       ownerName: payload.ownerName,
-      email: payload.email,
+      email: payload.email.trim().toLowerCase(),
       boutiqueName: payload.boutiqueName,
       slug: payload.slug,
       status: 'active',
@@ -1277,35 +1417,86 @@ export default function App() {
         : [],
     };
     setResellers((prev) => [newAccount, ...prev]);
-    setActiveResellerId(newAccount.id);
+    setActiveResellerId(localId);
     showToast(
       `Store "${newAccount.boutiqueName}" created & live at ${settings.primaryDomain}/${newAccount.slug}`
     );
+
+    if (canAccessAdmin && user?.id) {
+      void (async () => {
+        try {
+          const token = await getAccessToken();
+          if (!token) return;
+          const res = await fetch('/api/auth/admin/resellers', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              ownerName: newAccount.ownerName,
+              email: newAccount.email,
+              boutiqueName: newAccount.boutiqueName,
+              slug: newAccount.slug,
+              managedByAdmin: Boolean(newAccount.managedByAdmin),
+              customDomain: cleanedDomain,
+              storeTagline: payload.storeTagline || '',
+              whatsappNumber: payload.whatsappNumber || '',
+              bankDetails: newAccount.bankDetails,
+            }),
+          });
+          if (!res.ok) return;
+          const result = (await res.json()) as {
+            ok?: boolean;
+            store?: Parameters<typeof mapServerStoreToResellerAccount>[0];
+          };
+          if (result.ok && result.store) {
+            const serverStore = result.store;
+            setResellers((prev) =>
+              prev.map((r) =>
+                r.id === localId ? mapServerStoreToResellerAccount(serverStore, r) : r
+              )
+            );
+            setActiveResellerId((curr) => (curr === localId ? serverStore.id : curr));
+          }
+        } catch {
+          // Retain local store on transient error
+        }
+      })();
+    }
   };
 
   const handleToggleResellerManagedByAdmin = (resellerId: string) => {
+    const target = resellers.find((r) => r.id === resellerId);
     setResellers((prev) =>
       prev.map((r) =>
         r.id === resellerId ? {...r, managedByAdmin: !r.managedByAdmin} : r
       )
     );
+    if (target) {
+      syncAdminResellerPatch(resellerId, {managedByAdmin: !target.managedByAdmin}, target);
+    }
     showToast('Updated store management mode');
   };
 
   const handleUpdateBankDetails = (resellerId: string, bankDetails: BankDetails) => {
+    const target = resellers.find((r) => r.id === resellerId);
     const summary = formatBankSummary(bankDetails);
     setResellers((prev) =>
       prev.map((r) =>
         r.id === resellerId ? {...r, bankDetails, payoutAccount: summary} : r
       )
     );
+    syncAdminResellerPatch(resellerId, {bankDetails}, target);
     showToast('Bank account details updated for Monday transfers');
   };
 
   const handleUpdateStoreName = (resellerId: string, boutiqueName: string, slug: string) => {
+    const target = resellers.find((r) => r.id === resellerId);
     setResellers((prev) =>
       prev.map((r) => (r.id === resellerId ? {...r, boutiqueName, slug} : r))
     );
+    syncAdminResellerPatch(resellerId, {boutiqueName, slug}, target);
     showToast(`Store link updated to ${settings.primaryDomain}/${slug}`);
   };
 
@@ -1314,15 +1505,18 @@ export default function App() {
     storeTagline: string,
     whatsappNumber: string
   ) => {
+    const target = resellers.find((r) => r.id === resellerId);
     setResellers((prev) =>
       prev.map((r) =>
         r.id === resellerId ? {...r, storeTagline, whatsappNumber} : r
       )
     );
+    syncAdminResellerPatch(resellerId, {storeTagline, whatsappNumber}, target);
     showToast('Store tagline and WhatsApp support number saved');
   };
 
   const handleUpdateResellerDomain = (resellerId: string, rawDomain: string) => {
+    const target = resellers.find((r) => r.id === resellerId);
     const cleaned = normalizeDomain(rawDomain);
     setResellers((prev) =>
       prev.map((r) =>
@@ -1335,6 +1529,14 @@ export default function App() {
           : r
       )
     );
+    syncAdminResellerPatch(
+      resellerId,
+      {
+        customDomain: cleaned,
+        customDomainStatus: cleaned ? 'pending_dns' : 'none',
+      },
+      target
+    );
     showToast(
       cleaned
         ? `Custom domain ${cleaned} saved — add the CNAME record and verify DNS`
@@ -1343,6 +1545,7 @@ export default function App() {
   };
 
   const handleVerifyResellerDomain = (resellerId: string) => {
+    const target = resellers.find((r) => r.id === resellerId);
     setResellers((prev) =>
       prev.map((r) =>
         r.id === resellerId && r.customDomain
@@ -1350,6 +1553,9 @@ export default function App() {
           : r
       )
     );
+    if (target?.customDomain) {
+      syncAdminResellerPatch(resellerId, {customDomainStatus: 'verified'}, target);
+    }
     showToast('Custom domain DNS verified and active');
   };
 
@@ -1723,20 +1929,26 @@ export default function App() {
   };
 
   const handleApproveReseller = (resellerId: string) => {
+    const target = resellers.find((r) => r.id === resellerId);
     setResellers((prev) =>
       prev.map((r) => (r.id === resellerId ? {...r, status: 'active'} : r))
     );
+    syncAdminResellerPatch(resellerId, {status: 'active'}, target);
     showToast('Seller sign-up accepted — store link & product catalog unlocked');
   };
 
   const handleRejectReseller = (resellerId: string) => {
+    const target = resellers.find((r) => r.id === resellerId);
     setResellers((prev) =>
       prev.map((r) => (r.id === resellerId ? {...r, status: 'rejected'} : r))
     );
+    syncAdminResellerPatch(resellerId, {status: 'rejected'}, target);
     showToast('Seller sign-up declined');
   };
 
   const handleToggleResellerStatus = (resellerId: string) => {
+    const target = resellers.find((r) => r.id === resellerId);
+    const nextStatus = target?.status === 'active' ? 'paused' : 'active';
     setResellers((prev) =>
       prev.map((r) =>
         r.id === resellerId
@@ -1744,6 +1956,7 @@ export default function App() {
           : r
       )
     );
+    syncAdminResellerPatch(resellerId, {status: nextStatus}, target);
   };
 
   const handleSubmitDamageClaim = (payload: {
