@@ -71,10 +71,12 @@ export function AuthModal({
   const [requestedTrack, setRequestedTrack] = useState<AccountTrack>('reseller');
   const [showChangePassword, setShowChangePassword] = useState(false);
   const [showResendVerification, setShowResendVerification] = useState(false);
+  const [showSwitchToSignIn, setShowSwitchToSignIn] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{type: 'error' | 'success'; text: string} | null>(null);
   const wasOpenRef = useRef(false);
   const authFlowClosingRef = useRef(false);
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!isOpen) {
@@ -91,6 +93,7 @@ export function AuthModal({
       setShowPassword(false);
       setShowChangePassword(false);
       setShowResendVerification(false);
+      setShowSwitchToSignIn(false);
       setCurrentPassword('');
       setConfirmPassword('');
       authFlowClosingRef.current = false;
@@ -111,6 +114,12 @@ export function AuthModal({
   }, [initialMode, isOpen, isPasswordRecovery, profile, user]);
 
   useEffect(() => {
+    if (feedback && scrollBodyRef.current) {
+      scrollBodyRef.current.scrollTo({top: 0, behavior: 'smooth'});
+    }
+  }, [feedback]);
+
+  useEffect(() => {
     if (!isOpen) return;
     const handleKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -129,15 +138,17 @@ export function AuthModal({
     setSubmitting(true);
     setFeedback(null);
     setShowResendVerification(false);
+    setShowSwitchToSignIn(false);
+    authFlowClosingRef.current = true;
     const result = await signIn(email, password);
     setSubmitting(false);
     if (result.ok) {
-      authFlowClosingRef.current = true;
       setPassword('');
       setFeedback({type: 'success', text: result.message});
       onPartnerSuccess?.(requestedTrack, {email: email.trim().toLowerCase()});
       window.setTimeout(() => onClose(), 500);
     } else {
+      authFlowClosingRef.current = false;
       setShowResendVerification(Boolean(result.needsEmailConfirmation));
       setFeedback({type: 'error', text: result.message});
     }
@@ -157,6 +168,8 @@ export function AuthModal({
     setSubmitting(true);
     setFeedback(null);
     setShowResendVerification(false);
+    setShowSwitchToSignIn(false);
+    authFlowClosingRef.current = true;
     const result = await signInWithGoogle(requestedTrack);
     setSubmitting(false);
     setFeedback({
@@ -164,21 +177,34 @@ export function AuthModal({
       text: result.message,
     });
     if (result.ok) {
-      authFlowClosingRef.current = true;
       onPartnerSuccess?.(requestedTrack);
       window.setTimeout(() => onClose(), 550);
+    } else {
+      authFlowClosingRef.current = false;
     }
   };
 
   const handleSignUp = async (event: FormEvent) => {
     event.preventDefault();
+    setShowResendVerification(false);
+    setShowSwitchToSignIn(false);
+
+    if (!fullName.trim() || !email.trim()) {
+      setFeedback({type: 'error', text: 'Please enter your full name and email address.'});
+      return;
+    }
+    if (password.length < 8) {
+      setFeedback({type: 'error', text: 'Password must be at least 8 characters long.'});
+      return;
+    }
     if (password !== confirmPassword) {
       setFeedback({type: 'error', text: 'Passwords do not match.'});
       return;
     }
+
     setSubmitting(true);
     setFeedback(null);
-    setShowResendVerification(false);
+    authFlowClosingRef.current = true;
     const result = await signUp({
       email,
       password,
@@ -192,8 +218,8 @@ export function AuthModal({
       type: result.ok ? 'success' : 'error',
       text: result.message,
     });
+
     if (result.ok && !result.requiresEmailConfirmation) {
-      authFlowClosingRef.current = true;
       const savedBoutique = boutiqueName.trim();
       const savedEmail = email.trim().toLowerCase();
       const savedName = fullName.trim();
@@ -206,6 +232,13 @@ export function AuthModal({
         fullName: savedName,
       });
       window.setTimeout(() => onClose(), 600);
+    } else {
+      authFlowClosingRef.current = false;
+      const alreadyExists =
+        Boolean(result.emailExists) ||
+        result.message.toLowerCase().includes('already exists') ||
+        result.message.toLowerCase().includes('already registered');
+      setShowSwitchToSignIn(alreadyExists);
     }
   };
 
@@ -325,17 +358,70 @@ export function AuthModal({
           </button>
         </div>
 
-        <div className="p-6 max-h-[82vh] overflow-y-auto">
+        {/* Fixed Mode Switcher Tabs for unauthenticated users */}
+        {!user && mode !== 'update-password' && mode !== 'account' && (
+          <div className="px-6 pt-4 pb-3 bg-[#FFFBF9] border-b border-[#EFE0D8]">
+            <div className="grid grid-cols-2 border border-[#E4C8BC] text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('signin');
+                  setFeedback(null);
+                  setShowSwitchToSignIn(false);
+                  setShowPassword(false);
+                }}
+                className={`py-2.5 font-medium transition-colors cursor-pointer ${
+                  mode === 'signin'
+                    ? 'bg-[#5A3118] text-[#FFFBF9]'
+                    : 'bg-[#FDF5F2] text-[#78523B] hover:text-[#522B14]'
+                }`}
+              >
+                Partner Login
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('signup');
+                  setFeedback(null);
+                  setShowSwitchToSignIn(false);
+                  setShowPassword(false);
+                }}
+                className={`py-2.5 font-medium transition-colors cursor-pointer ${
+                  mode === 'signup'
+                    ? 'bg-[#5A3118] text-[#FFFBF9]'
+                    : 'bg-[#FDF5F2] text-[#78523B] hover:text-[#522B14]'
+                }`}
+              >
+                Partner Sign Up
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div ref={scrollBodyRef} className="p-6 max-h-[74vh] overflow-y-auto">
           {feedback && (
             <div
               role="status"
-              className={`mb-4 p-3.5 text-xs border leading-relaxed ${
+              className={`mb-4 p-3.5 text-xs border leading-relaxed space-y-2.5 ${
                 feedback.type === 'error'
                   ? 'bg-[#FFF3F0] border-[#D98E7C] text-[#7D2618]'
                   : 'bg-[#F5F9F3] border-[#A7C4A0] text-[#284B26]'
               }`}
             >
-              {feedback.text}
+              <p>{feedback.text}</p>
+              {showSwitchToSignIn && mode === 'signup' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('signin');
+                    setFeedback(null);
+                    setShowSwitchToSignIn(false);
+                  }}
+                  className="w-full min-h-[36px] px-3 py-1.5 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] transition-colors cursor-pointer"
+                >
+                  Switch to Partner Login with {email.trim()}
+                </button>
+              )}
             </div>
           )}
 
@@ -345,46 +431,11 @@ export function AuthModal({
             </div>
           )}
 
-          {/* Mode switcher for unauthenticated users */}
-          {!user && mode !== 'update-password' && (
-            <>
-              <p className="mb-4 px-3.5 py-2.5 text-xs bg-[#FDF5F2] border border-[#E4C8BC] text-[#6E4934] leading-relaxed">
-                Customers shop and buy directly on the storefront with no account required. Partner
-                login is for Resellers and Wholesalers / Manufacturers.
-              </p>
-              <div className="grid grid-cols-2 border border-[#E4C8BC] mb-5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('signin');
-                    setFeedback(null);
-                    setShowPassword(false);
-                  }}
-                  className={`py-2.5 font-medium transition-colors cursor-pointer ${
-                    mode === 'signin'
-                      ? 'bg-[#5A3118] text-[#FFFBF9]'
-                      : 'bg-[#FDF5F2] text-[#78523B] hover:text-[#522B14]'
-                  }`}
-                >
-                  Partner Login
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('signup');
-                    setFeedback(null);
-                    setShowPassword(false);
-                  }}
-                  className={`py-2.5 font-medium transition-colors cursor-pointer ${
-                    mode === 'signup'
-                      ? 'bg-[#5A3118] text-[#FFFBF9]'
-                      : 'bg-[#FDF5F2] text-[#78523B] hover:text-[#522B14]'
-                  }`}
-                >
-                  Partner Sign Up
-                </button>
-              </div>
-            </>
+          {!user && mode !== 'update-password' && mode !== 'account' && (
+            <p className="mb-4 px-3.5 py-2.5 text-xs bg-[#FDF5F2] border border-[#E4C8BC] text-[#6E4934] leading-relaxed">
+              Customers shop and buy directly on the storefront with no account required. Partner
+              login is for Resellers and Wholesalers / Manufacturers.
+            </p>
           )}
 
           {/* SIGN IN FORM */}
@@ -727,6 +778,28 @@ export function AuthModal({
                     Create your password above, then activate Owner Admin access in your profile or
                     the Owner Admin tab.
                   </p>
+                </div>
+              )}
+
+              {feedback && feedback.type === 'error' && (
+                <div
+                  role="alert"
+                  className="p-3 text-xs bg-[#FFF3F0] border border-[#D98E7C] text-[#7D2618] space-y-2"
+                >
+                  <p>{feedback.text}</p>
+                  {showSwitchToSignIn && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('signin');
+                        setFeedback(null);
+                        setShowSwitchToSignIn(false);
+                      }}
+                      className="w-full min-h-[36px] px-3 py-1.5 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] transition-colors cursor-pointer"
+                    >
+                      Switch to Partner Login with {email.trim()}
+                    </button>
+                  )}
                 </div>
               )}
 

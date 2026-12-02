@@ -260,83 +260,101 @@ export async function localSignUpResult(payload: unknown): Promise<ServiceResult
       };
     }
 
-    const admin = getSupabaseAdmin();
-    const {data: createdData, error: createError} = await admin.auth.admin.createUser({
-      email: cleanEmail,
-      password: parsed.data.password,
-      email_confirm: true,
-      user_metadata: {
-        full_name: cleanName,
-        phone: cleanPhone || null,
-        requested_track: safeTrack,
-      },
-    });
+    try {
+      const admin = getSupabaseAdmin();
+      const {data: createdData, error: createError} = await admin.auth.admin.createUser({
+        email: cleanEmail,
+        password: parsed.data.password,
+        email_confirm: true,
+        user_metadata: {
+          full_name: cleanName,
+          phone: cleanPhone || null,
+          requested_track: safeTrack,
+        },
+      });
 
-    if (createError || !createdData.user) {
-      const msg = (createError?.message || '').toLowerCase();
-      if (msg.includes('already') || msg.includes('registered') || msg.includes('exists')) {
+      if (createError || !createdData.user) {
+        const msg = (createError?.message || '').toLowerCase();
+        if (msg.includes('already') || msg.includes('registered') || msg.includes('exists')) {
+          return {
+            status: 409,
+            body: {
+              code: 'email_exists',
+              error:
+                'An account with this email already exists. Click "Partner Login" or sign in with Google below.',
+            },
+          };
+        }
         return {
-          status: 409,
+          status: 400,
           body: {
-            error: 'An account with this email already exists. Please sign in instead.',
+            error: createError?.message || 'Unable to create your partner account right now.',
           },
         };
       }
+
+      const userId = createdData.user.id;
+
+      await admin.from('profiles').upsert(
+        {
+          id: userId,
+          email: cleanEmail,
+          full_name: cleanName,
+          phone: cleanPhone,
+          is_active: true,
+        },
+        {onConflict: 'id'}
+      );
+
+      await admin.from('user_roles').upsert(
+        [
+          {user_id: userId, role: 'customer'},
+          {user_id: userId, role: safeTrack},
+        ],
+        {onConflict: 'user_id,role', ignoreDuplicates: true}
+      );
+
+      if (safeTrack === 'reseller') {
+        await admin
+          .from('reseller_profiles')
+          .update({user_id: userId})
+          .eq('owner_email', cleanEmail)
+          .is('user_id', null);
+
+        const requestedBoutique = (parsed.data.boutiqueName ?? '').trim();
+        if (requestedBoutique.length >= 2) {
+          try {
+            await createOrLinkResellerStoreForUser(admin, {
+              userId,
+              email: cleanEmail,
+              ownerName: cleanName,
+              boutiqueName: requestedBoutique,
+            });
+          } catch {
+            // Non-fatal: user is created & signed in and can finalize store inside ResellerPortal
+          }
+        }
+      }
+
       return {
-        status: 400,
+        status: 201,
         body: {
-          error: createError?.message || 'Unable to create your partner account right now.',
+          ok: true,
+          useSupabasePasswordLogin: true,
+          message: 'Partner account created! Signing you in...',
+        },
+      };
+    } catch (err) {
+      return {
+        status: 500,
+        body: {
+          error:
+            err instanceof Error && err.message
+              ? err.message
+              : 'Unable to create your partner account right now.',
         },
       };
     }
-
-    const userId = createdData.user.id;
-
-    await admin.from('profiles').upsert(
-      {
-        id: userId,
-        email: cleanEmail,
-        full_name: cleanName,
-        phone: cleanPhone,
-        is_active: true,
-      },
-      {onConflict: 'id'}
-    );
-
-    await admin.from('user_roles').upsert(
-      [
-        {user_id: userId, role: 'customer'},
-        {user_id: userId, role: safeTrack},
-      ],
-      {onConflict: 'user_id,role', ignoreDuplicates: true}
-    );
-
-    if (safeTrack === 'reseller') {
-      await admin
-        .from('reseller_profiles')
-        .update({user_id: userId})
-        .eq('owner_email', cleanEmail)
-        .is('user_id', null);
-
-      const requestedBoutique = (parsed.data.boutiqueName ?? '').trim();
-      if (requestedBoutique.length >= 2) {
-        await createOrLinkResellerStoreForUser(admin, {
-          userId,
-          email: cleanEmail,
-          ownerName: cleanName,
-          boutiqueName: requestedBoutique,
-        });
-      }
-    }
-
-    return {
-      status: 201,
-      body: {
-        ok: true,
-        useSupabasePasswordLogin: true,
-        message: 'Partner account created! Signing you in...',
-      },
-    };
   }
 
   const created = createLocalUser({
@@ -618,13 +636,14 @@ async function createOrLinkResellerStoreForUser(
 
   if (!storeRow) {
     let candidateSlug = baseSlug;
-    const {data: slugCollision} = await admin
-      .from('reseller_stores')
-      .select('id')
-      .eq('slug', candidateSlug)
-      .maybeSingle();
-    if (slugCollision) {
-      candidateSlug = `${baseSlug.slice(0, 38)}-${Math.floor(10 + Math.random() * 89)}`;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const {data: slugCollision} = await admin
+        .from('reseller_stores')
+        .select('id')
+        .eq('slug', candidateSlug)
+        .maybeSingle();
+      if (!slugCollision) break;
+      candidateSlug = `${baseSlug.slice(0, 36)}-${Math.floor(100 + Math.random() * 899)}`;
     }
 
     const {data: insertedStore, error: storeErr} = await admin

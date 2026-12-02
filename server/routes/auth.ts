@@ -18,14 +18,22 @@ import {requireAuth, type AuthRequest} from '../middleware/auth.ts';
 
 export const authRouter = Router();
 
+function handleRouteError(res: Response, err: unknown, fallback: string) {
+  const message = err instanceof Error && err.message ? err.message : fallback;
+  res.status(500).json({error: message});
+}
+
 /**
  * POST /api/auth/signup
- * Creates a new user account with scrypt password hashing when Supabase client auth
- * is not yet configured in environment variables.
+ * Creates a new user account with scrypt password hashing or Supabase Admin provisioning.
  */
 authRouter.post('/signup', async (req: Request, res: Response) => {
-  const result = await localSignUpResult(req.body);
-  res.status(result.status).json(result.body);
+  try {
+    const result = await localSignUpResult(req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    handleRouteError(res, err, 'Unable to create partner account right now.');
+  }
 });
 
 /**
@@ -33,8 +41,12 @@ authRouter.post('/signup', async (req: Request, res: Response) => {
  * Verifies user credentials against scrypt hashes and returns an HMAC-signed Bearer token.
  */
 authRouter.post('/login', async (req: Request, res: Response) => {
-  const result = await localLoginResult(req.body);
-  res.status(result.status).json(result.body);
+  try {
+    const result = await localLoginResult(req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    handleRouteError(res, err, 'Unable to sign in right now.');
+  }
 });
 
 /**
@@ -85,8 +97,12 @@ authRouter.post('/logout', requireAuth, (req: AuthRequest, res: Response) => {
  * Returns the authenticated user's verified profile, roles, and partner approval states.
  */
 authRouter.get('/me', requireAuth, async (req: AuthRequest, res: Response) => {
-  const result = await getAuthMeResult(req.authUser!);
-  res.status(result.status).json(result.body);
+  try {
+    const result = await getAuthMeResult(req.authUser!);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    handleRouteError(res, err, 'Unable to load account profile.');
+  }
 });
 
 /**
@@ -94,8 +110,12 @@ authRouter.get('/me', requireAuth, async (req: AuthRequest, res: Response) => {
  * Updates authenticated user's full name and phone number.
  */
 authRouter.put('/profile', requireAuth, async (req: AuthRequest, res: Response) => {
-  const result = await updateProfileResult(req.authUser!, req.body);
-  res.status(result.status).json(result.body);
+  try {
+    const result = await updateProfileResult(req.authUser!, req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    handleRouteError(res, err, 'Unable to update profile.');
+  }
 });
 
 /**
@@ -103,8 +123,12 @@ authRouter.put('/profile', requireAuth, async (req: AuthRequest, res: Response) 
  * Updates authenticated user's password after verifying their current password.
  */
 authRouter.post('/password', requireAuth, async (req: AuthRequest, res: Response) => {
-  const result = await updatePasswordResult(req.authUser!, req.body);
-  res.status(result.status).json(result.body);
+  try {
+    const result = await updatePasswordResult(req.authUser!, req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    handleRouteError(res, err, 'Unable to update password.');
+  }
 });
 
 /**
@@ -113,8 +137,12 @@ authRouter.post('/password', requireAuth, async (req: AuthRequest, res: Response
  * Never grants admin, fulfilment_staff, or approved partner roles.
  */
 authRouter.post('/register-intent', requireAuth, async (req: AuthRequest, res: Response) => {
-  const result = await registerIntentResult(req.authUser!, req.body);
-  res.status(result.status).json(result.body);
+  try {
+    const result = await registerIntentResult(req.authUser!, req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    handleRouteError(res, err, 'Unable to record partner registration intent.');
+  }
 });
 
 /**
@@ -122,8 +150,12 @@ authRouter.post('/register-intent', requireAuth, async (req: AuthRequest, res: R
  * Returns the authenticated user's reseller profile & store record (if any).
  */
 authRouter.get('/reseller-store', requireAuth, async (req: AuthRequest, res: Response) => {
-  const result = await getMyResellerStoreResult(req.authUser!);
-  res.status(result.status).json(result.body);
+  try {
+    const result = await getMyResellerStoreResult(req.authUser!);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    handleRouteError(res, err, 'Unable to load reseller store.');
+  }
 });
 
 /**
@@ -131,8 +163,12 @@ authRouter.get('/reseller-store', requireAuth, async (req: AuthRequest, res: Res
  * Creates or updates the authenticated user's reseller store (always pending_approval until Admin activates).
  */
 authRouter.post('/reseller-store', requireAuth, async (req: AuthRequest, res: Response) => {
-  const result = await upsertMyResellerStoreResult(req.authUser!, req.body);
-  res.status(result.status).json(result.body);
+  try {
+    const result = await upsertMyResellerStoreResult(req.authUser!, req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    handleRouteError(res, err, 'Unable to save reseller store.');
+  }
 });
 
 /**
@@ -140,6 +176,10 @@ authRouter.post('/reseller-store', requireAuth, async (req: AuthRequest, res: Re
  * Secure one-time Owner Admin bootstrap.
  */
 authRouter.post('/bootstrap-admin', requireAuth, async (req: AuthRequest, res: Response) => {
-  const result = await bootstrapAdminResult(req.authUser!);
-  res.status(result.status).json(result.body);
+  try {
+    const result = await bootstrapAdminResult(req.authUser!);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    handleRouteError(res, err, 'Unable to verify admin activation.');
+  }
 });

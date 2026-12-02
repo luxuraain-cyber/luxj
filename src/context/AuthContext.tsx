@@ -38,6 +38,7 @@ interface ActionResult {
   message: string;
   requiresEmailConfirmation?: boolean;
   needsEmailConfirmation?: boolean;
+  emailExists?: boolean;
 }
 
 interface ServerAccountPayload {
@@ -499,6 +500,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
           });
           const payload = (await response.json().catch(() => ({}))) as {
             ok?: boolean;
+            code?: string;
             useSupabasePasswordLogin?: boolean;
             useClientSignUp?: boolean;
             token?: string;
@@ -541,6 +543,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
             if (!response.ok || !payload.token || !payload.account) {
               return {
                 ok: false,
+                emailExists: response.status === 409 || payload.code === 'email_exists',
                 message: payload.error || 'Could not create your account.',
               };
             }
