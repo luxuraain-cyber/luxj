@@ -124,8 +124,16 @@ function sanitizeStoreSlug(raw: string): string {
     .trim()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 42);
+    .slice(0, 42)
+    .replace(/-+$/g, '');
   return cleaned.length >= 2 ? cleaned : `store-${Math.floor(1000 + Math.random() * 8999)}`;
+}
+
+function isMissingColumnError(err: {code?: string; message?: string} | null | undefined): boolean {
+  if (!err) return false;
+  if (err.code === '42703' || err.code === 'PGRST204') return true;
+  const msg = (err.message || '').toLowerCase();
+  return msg.includes('column') && (msg.includes('does not exist') || msg.includes('schema cache'));
 }
 
 function sanitizeCustomDomain(raw?: string): string {
@@ -608,71 +616,125 @@ async function createOrLinkResellerStoreForUser(
   const hasDomainField = params.customDomain !== undefined;
   const cleanDomain = sanitizeCustomDomain(params.customDomain);
 
+  const rpSelectFull = 'id, user_id, approval_status, managed_by_admin, created_at';
+  const rpSelectBase = 'id, user_id, approval_status, created_at';
+
   // Check if profile already exists for this user_id, or unclaimed matching owner_email
-  const {data: existingByUser} = await admin
+  let supportsExtendedProfileCols = true;
+  let profileRow: {
+    id: string;
+    user_id: string | null;
+    approval_status: string;
+    managed_by_admin?: boolean | null;
+    created_at: string;
+  } | null = null;
+
+  const byUserRes = await admin
     .from('reseller_profiles')
-    .select('id, user_id, approval_status, managed_by_admin, created_at')
+    .select(rpSelectFull)
     .eq('user_id', params.userId)
     .maybeSingle();
 
-  let profileRow = existingByUser;
-  if (!profileRow && cleanEmail) {
-    const {data: unclaimedByEmail} = await admin
+  if (byUserRes.error && isMissingColumnError(byUserRes.error)) {
+    supportsExtendedProfileCols = false;
+    const baseByUser = await admin
       .from('reseller_profiles')
-      .select('id, user_id, approval_status, managed_by_admin, created_at')
+      .select(rpSelectBase)
+      .eq('user_id', params.userId)
+      .maybeSingle();
+    profileRow = baseByUser.data ?? null;
+  } else {
+    profileRow = byUserRes.data ?? null;
+  }
+
+  if (!profileRow && cleanEmail && supportsExtendedProfileCols) {
+    const {data: unclaimedByEmail, error: unclaimedErr} = await admin
+      .from('reseller_profiles')
+      .select(rpSelectFull)
       .eq('owner_email', cleanEmail)
       .is('user_id', null)
       .maybeSingle();
-    if (unclaimedByEmail) {
+    if (unclaimedErr && isMissingColumnError(unclaimedErr)) {
+      supportsExtendedProfileCols = false;
+    } else if (unclaimedByEmail) {
       const {data: linked} = await admin
         .from('reseller_profiles')
         .update({user_id: params.userId})
         .eq('id', unclaimedByEmail.id)
-        .select('id, user_id, approval_status, managed_by_admin, created_at')
+        .select(rpSelectFull)
         .single();
       profileRow = linked ?? unclaimedByEmail;
     }
   }
 
   if (!profileRow) {
-    const {data: insertedProfile, error: profileErr} = await admin
-      .from('reseller_profiles')
-      .insert({
-        user_id: params.userId,
-        owner_name: params.ownerName.trim(),
-        owner_email: cleanEmail,
-        approval_status: 'pending_approval',
-        managed_by_admin: false,
-        bank_account_holder: holder,
-        bank_name: bankName,
-        bank_account_number: accountNumber,
-        bank_account_last4: last4,
-        bank_ifsc: ifsc,
-      })
-      .select('id, user_id, approval_status, managed_by_admin, created_at')
-      .single();
+    const baseInsert = {
+      user_id: params.userId,
+      approval_status: 'pending_approval',
+      bank_account_holder: holder,
+      bank_name: bankName,
+      bank_account_number: accountNumber,
+      bank_account_last4: last4,
+      bank_ifsc: ifsc,
+    };
 
-    if (profileErr || !insertedProfile) {
-      throw new Error(profileErr?.message || 'Unable to create reseller profile.');
+    if (supportsExtendedProfileCols) {
+      const {data: insertedProfile, error: profileErr} = await admin
+        .from('reseller_profiles')
+        .insert({
+          ...baseInsert,
+          owner_name: params.ownerName.trim(),
+          owner_email: cleanEmail,
+          managed_by_admin: false,
+        })
+        .select(rpSelectFull)
+        .single();
+
+      if (profileErr && isMissingColumnError(profileErr)) {
+        supportsExtendedProfileCols = false;
+      } else if (profileErr || !insertedProfile) {
+        throw new Error(profileErr?.message || 'Unable to create reseller profile.');
+      } else {
+        profileRow = insertedProfile;
+      }
     }
-    profileRow = insertedProfile;
+
+    if (!profileRow && !supportsExtendedProfileCols) {
+      const {data: insertedBase, error: baseErr} = await admin
+        .from('reseller_profiles')
+        .insert(baseInsert)
+        .select(rpSelectBase)
+        .single();
+      if (baseErr || !insertedBase) {
+        throw new Error(baseErr?.message || 'Unable to create reseller profile.');
+      }
+      profileRow = insertedBase;
+    }
   } else {
-    await admin
-      .from('reseller_profiles')
-      .update({
-        owner_name: params.ownerName.trim(),
-        owner_email: cleanEmail,
-        ...(bankName || accountNumber || ifsc
-          ? {
-              bank_account_holder: holder,
-              bank_name: bankName,
-              bank_account_number: accountNumber,
-              bank_account_last4: last4,
-              bank_ifsc: ifsc,
-            }
-          : {}),
-      })
-      .eq('id', profileRow.id);
+    const updateFields: Record<string, unknown> = {
+      ...(supportsExtendedProfileCols
+        ? {
+            owner_name: params.ownerName.trim(),
+            owner_email: cleanEmail,
+          }
+        : {}),
+      ...(bankName || accountNumber || ifsc
+        ? {
+            bank_account_holder: holder,
+            bank_name: bankName,
+            bank_account_number: accountNumber,
+            bank_account_last4: last4,
+            bank_ifsc: ifsc,
+          }
+        : {}),
+    };
+    if (Object.keys(updateFields).length > 0) {
+      await admin.from('reseller_profiles').update(updateFields).eq('id', profileRow.id);
+    }
+  }
+
+  if (!profileRow) {
+    throw new Error('Unable to create reseller profile.');
   }
 
   const {data: existingStore} = await admin
@@ -693,7 +755,8 @@ async function createOrLinkResellerStoreForUser(
         .eq('slug', candidateSlug)
         .maybeSingle();
       if (!slugCollision) break;
-      candidateSlug = `${baseSlug.slice(0, 36)}-${Math.floor(100 + Math.random() * 899)}`;
+      const prefix = baseSlug.slice(0, 36).replace(/-+$/g, '') || 'store';
+      candidateSlug = `${prefix}-${Math.floor(100 + Math.random() * 899)}`;
     }
 
     const {data: insertedStore, error: storeErr} = await admin
@@ -772,7 +835,21 @@ export async function getMyResellerStoreResult(authUser: AuthenticatedUser): Pro
   const admin = getSupabaseAdmin();
   const cleanEmail = authUser.email.trim().toLowerCase();
 
-  let {data: rp} = await admin
+  let rp: {
+    id: string;
+    user_id: string | null;
+    owner_name?: string | null;
+    owner_email?: string | null;
+    approval_status: string;
+    managed_by_admin?: boolean | null;
+    bank_account_holder: string | null;
+    bank_name: string | null;
+    bank_account_number: string | null;
+    bank_ifsc: string | null;
+    created_at: string;
+  } | null = null;
+
+  const rpRes = await admin
     .from('reseller_profiles')
     .select(
       'id, user_id, owner_name, owner_email, approval_status, managed_by_admin, bank_account_holder, bank_name, bank_account_number, bank_ifsc, created_at'
@@ -780,7 +857,20 @@ export async function getMyResellerStoreResult(authUser: AuthenticatedUser): Pro
     .eq('user_id', authUser.id)
     .maybeSingle();
 
-  if (!rp && cleanEmail) {
+  if (rpRes.error && isMissingColumnError(rpRes.error)) {
+    const baseRpRes = await admin
+      .from('reseller_profiles')
+      .select(
+        'id, user_id, approval_status, bank_account_holder, bank_name, bank_account_number, bank_ifsc, created_at'
+      )
+      .eq('user_id', authUser.id)
+      .maybeSingle();
+    rp = baseRpRes.data ?? null;
+  } else {
+    rp = rpRes.data ?? null;
+  }
+
+  if (!rp && cleanEmail && !rpRes.error) {
     const {data: unclaimed} = await admin
       .from('reseller_profiles')
       .select(
@@ -1003,7 +1093,7 @@ export async function listAdminResellersResult(authUser: AuthenticatedUser): Pro
 
   const admin = getSupabaseAdmin();
 
-  const [profilesRes, storesRes, listingsRes] = await Promise.all([
+  const [profilesResInitial, storesRes, listingsRes] = await Promise.all([
     admin
       .from('reseller_profiles')
       .select(
@@ -1021,11 +1111,37 @@ export async function listAdminResellersResult(authUser: AuthenticatedUser): Pro
       .eq('is_active', true),
   ]);
 
-  if (profilesRes.error) {
+  let rpList: {
+    id: string;
+    user_id: string | null;
+    owner_name?: string | null;
+    owner_email?: string | null;
+    approval_status: string;
+    managed_by_admin?: boolean | null;
+    bank_account_holder: string | null;
+    bank_name: string | null;
+    bank_account_number: string | null;
+    bank_ifsc: string | null;
+    created_at: string;
+  }[] = [];
+
+  if (profilesResInitial.error && isMissingColumnError(profilesResInitial.error)) {
+    const baseProfilesRes = await admin
+      .from('reseller_profiles')
+      .select(
+        'id, user_id, approval_status, bank_account_holder, bank_name, bank_account_number, bank_ifsc, created_at'
+      )
+      .order('created_at', {ascending: false});
+    if (baseProfilesRes.error) {
+      return {status: 500, body: {error: 'Unable to load reseller applications.'}};
+    }
+    rpList = baseProfilesRes.data ?? [];
+  } else if (profilesResInitial.error) {
     return {status: 500, body: {error: 'Unable to load reseller applications.'}};
+  } else {
+    rpList = profilesResInitial.data ?? [];
   }
 
-  const rpList = profilesRes.data ?? [];
   const storeByResellerId = new Map<
     string,
     {
@@ -1070,7 +1186,8 @@ export async function listAdminResellersResult(authUser: AuthenticatedUser): Pro
     const enrichedRp = {
       ...rp,
       owner_email: rp.owner_email || fallbackProfile?.email || '',
-      owner_name: rp.owner_name || fallbackProfile?.full_name || '',
+      owner_name: rp.owner_name || fallbackProfile?.full_name || rp.bank_account_holder || '',
+      managed_by_admin: rp.managed_by_admin ?? false,
     };
     const rs = storeByResellerId.get(rp.id) ?? null;
     const storeListings = rs ? listingsByStoreId.get(rs.id) ?? [] : [];
@@ -1236,7 +1353,22 @@ export async function adminUpdateResellerResult(
     const admin = getSupabaseAdmin();
     const resellerId = idCheck.data;
 
-    const {data: existingRp, error: lookupErr} = await admin
+    let supportsExtendedProfileCols = true;
+    let existingRp: {
+      id: string;
+      user_id: string | null;
+      owner_name?: string | null;
+      owner_email?: string | null;
+      approval_status: string;
+      managed_by_admin?: boolean | null;
+      bank_account_holder: string | null;
+      bank_name: string | null;
+      bank_account_number: string | null;
+      bank_ifsc: string | null;
+      created_at: string;
+    } | null = null;
+
+    const lookupFull = await admin
       .from('reseller_profiles')
       .select(
         'id, user_id, owner_name, owner_email, approval_status, managed_by_admin, bank_account_holder, bank_name, bank_account_number, bank_ifsc, created_at'
@@ -1244,8 +1376,23 @@ export async function adminUpdateResellerResult(
       .eq('id', resellerId)
       .maybeSingle();
 
-    if (lookupErr || !existingRp) {
+    if (lookupFull.error && isMissingColumnError(lookupFull.error)) {
+      supportsExtendedProfileCols = false;
+      const lookupBase = await admin
+        .from('reseller_profiles')
+        .select(
+          'id, user_id, approval_status, bank_account_holder, bank_name, bank_account_number, bank_ifsc, created_at'
+        )
+        .eq('id', resellerId)
+        .maybeSingle();
+      if (lookupBase.error || !lookupBase.data) {
+        return {status: 404, body: {error: 'Reseller store not found.'}};
+      }
+      existingRp = lookupBase.data;
+    } else if (lookupFull.error || !lookupFull.data) {
       return {status: 404, body: {error: 'Reseller store not found.'}};
+    } else {
+      existingRp = lookupFull.data;
     }
 
     const rpUpdates: Record<string, unknown> = {};
@@ -1255,7 +1402,7 @@ export async function adminUpdateResellerResult(
         rpUpdates.approved_at = new Date().toISOString();
       }
     }
-    if (parsed.data.managedByAdmin !== undefined) {
+    if (parsed.data.managedByAdmin !== undefined && supportsExtendedProfileCols) {
       rpUpdates.managed_by_admin = parsed.data.managedByAdmin;
     }
     if (parsed.data.bankDetails) {
@@ -1269,18 +1416,19 @@ export async function adminUpdateResellerResult(
 
     let updatedRp = existingRp;
     if (Object.keys(rpUpdates).length > 0) {
+      const selectCols = supportsExtendedProfileCols
+        ? 'id, user_id, owner_name, owner_email, approval_status, managed_by_admin, bank_account_holder, bank_name, bank_account_number, bank_ifsc, created_at'
+        : 'id, user_id, approval_status, bank_account_holder, bank_name, bank_account_number, bank_ifsc, created_at';
       const {data: rpNext, error: rpUpdateErr} = await admin
         .from('reseller_profiles')
         .update(rpUpdates)
         .eq('id', resellerId)
-        .select(
-          'id, user_id, owner_name, owner_email, approval_status, managed_by_admin, bank_account_holder, bank_name, bank_account_number, bank_ifsc, created_at'
-        )
+        .select(selectCols)
         .single();
       if (rpUpdateErr) {
         return {status: 400, body: {error: rpUpdateErr.message}};
       }
-      if (rpNext) updatedRp = rpNext;
+      if (rpNext) updatedRp = rpNext as unknown as typeof existingRp;
     }
 
     if (parsed.data.status === 'active' && updatedRp.user_id) {
@@ -1360,7 +1508,16 @@ export async function adminUpdateResellerResult(
       status: 200,
       body: {
         ok: true,
-        store: formatAdminResellerRow(updatedRp, updatedRs, listings),
+        store: formatAdminResellerRow(
+          {
+            ...updatedRp,
+            owner_name: updatedRp.owner_name ?? updatedRp.bank_account_holder ?? null,
+            owner_email: updatedRp.owner_email ?? null,
+            managed_by_admin: updatedRp.managed_by_admin ?? false,
+          },
+          updatedRs,
+          listings
+        ),
       },
     };
   } catch (err) {

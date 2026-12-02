@@ -523,6 +523,16 @@ export default function App() {
           return false;
         }
         setResellers((prev) => mergeServerResellers(prev, adminPayload.resellers!));
+        if (!options?.quiet) {
+          const pendingCount = adminPayload.resellers.filter(
+            (r) => r.status === 'pending_approval'
+          ).length;
+          showToast(
+            pendingCount > 0
+              ? `Synced ${pendingCount} pending reseller sign-up request${pendingCount === 1 ? '' : 's'}.`
+              : `Checked server (${adminPayload.resellers.length} synced store${adminPayload.resellers.length === 1 ? '' : 's'}) — 0 pending requests found yet.`
+          );
+        }
         return true;
       } catch {
         if (!options?.quiet) {
@@ -601,7 +611,9 @@ export default function App() {
             (r) =>
               !UUID_REGEX.test(r.id) &&
               r.id !== 'res-catu' &&
-              (r.userId === user.id || (userEmail && r.email.trim().toLowerCase() === userEmail))
+              (r.userId === user.id ||
+                (userEmail && r.email.trim().toLowerCase() === userEmail) ||
+                (r.id === activeResellerId && !r.userId))
           );
           if (!localOwnStore) return;
 
@@ -629,11 +641,20 @@ export default function App() {
               bankDetails: localOwnStore.bankDetails,
             }),
           });
-          if (!syncRes.ok || cancelled) return;
-          const syncPayload = (await syncRes.json()) as {
+          const syncPayload = (await syncRes.json().catch(() => ({}))) as {
             ok?: boolean;
+            error?: string;
             store?: Parameters<typeof mapServerStoreToResellerAccount>[0];
           };
+          if (!syncRes.ok) {
+            if (!cancelled) {
+              showToast(
+                syncPayload.error ||
+                  `Could not sync "${localOwnStore.boutiqueName}" to Admin approval queue.`
+              );
+            }
+            return;
+          }
           if (!syncPayload.ok || !syncPayload.store || cancelled) return;
 
           const syncedStore = syncPayload.store;
@@ -727,7 +748,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeView, canAccessAdmin, getAccessToken, profile?.full_name, refreshAdminResellers, user?.email, user?.id]);
+  }, [activeResellerId, activeView, canAccessAdmin, getAccessToken, profile?.full_name, refreshAdminResellers, showToast, user?.email, user?.id]);
 
   const openAuthModal = (mode: 'signin' | 'signup' = 'signin') => {
     setAuthModalMode(mode);
