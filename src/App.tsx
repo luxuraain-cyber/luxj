@@ -149,6 +149,80 @@ function detectInitialBoutiqueSlug(resellers: ResellerAccount[]): string | null 
   return null;
 }
 
+function mapServerStoreToResellerAccount(
+  raw: {
+    id: string;
+    userId?: string;
+    ownerName: string;
+    email: string;
+    boutiqueName: string;
+    slug: string;
+    status?: string;
+    managedByAdmin?: boolean;
+    joinedAt?: string;
+    bankDetails?: Partial<BankDetails>;
+    customDomain?: string;
+    customDomainStatus?: string;
+    storeTagline?: string;
+    whatsappNumber?: string;
+    listings?: {productId: string; retailPrice: number}[];
+  },
+  existing?: ResellerAccount
+): ResellerAccount {
+  const bankDetails: BankDetails = {
+    accountHolderName:
+      raw.bankDetails?.accountHolderName ?? existing?.bankDetails.accountHolderName ?? '',
+    bankName: raw.bankDetails?.bankName ?? existing?.bankDetails.bankName ?? '',
+    accountNumber: raw.bankDetails?.accountNumber ?? existing?.bankDetails.accountNumber ?? '',
+    routingOrIfsc: raw.bankDetails?.routingOrIfsc ?? existing?.bankDetails.routingOrIfsc ?? '',
+  };
+  const parsedDate = raw.joinedAt ? new Date(raw.joinedAt) : null;
+  const formattedJoin =
+    parsedDate && !Number.isNaN(parsedDate.getTime())
+      ? parsedDate.toLocaleDateString('en-US', {
+          month: 'short',
+          day: '2-digit',
+          year: 'numeric',
+        })
+      : existing?.joinedAt ||
+        new Date().toLocaleDateString('en-US', {
+          month: 'short',
+          day: '2-digit',
+          year: 'numeric',
+        });
+  const status: ResellerAccount['status'] =
+    raw.status === 'active' ||
+    raw.status === 'paused' ||
+    raw.status === 'rejected' ||
+    raw.status === 'pending_approval'
+      ? raw.status
+      : existing?.status ?? 'pending_approval';
+  const customDomainStatus: ResellerAccount['customDomainStatus'] =
+    raw.customDomainStatus === 'pending_dns' || raw.customDomainStatus === 'verified'
+      ? raw.customDomainStatus
+      : existing?.customDomainStatus ?? 'none';
+
+  return {
+    id: raw.id,
+    userId: raw.userId ?? existing?.userId,
+    ownerName: raw.ownerName,
+    email: raw.email.trim().toLowerCase(),
+    boutiqueName: raw.boutiqueName,
+    slug: raw.slug,
+    status,
+    managedByAdmin: raw.managedByAdmin ?? existing?.managedByAdmin,
+    emblemUrl: existing?.emblemUrl,
+    joinedAt: formattedJoin,
+    bankDetails,
+    payoutAccount: formatBankSummary(bankDetails),
+    customDomain: raw.customDomain ?? existing?.customDomain ?? '',
+    customDomainStatus,
+    storeTagline: raw.storeTagline || existing?.storeTagline,
+    whatsappNumber: raw.whatsappNumber || existing?.whatsappNumber,
+    listings: raw.listings && raw.listings.length > 0 ? raw.listings : existing?.listings ?? [],
+  };
+}
+
 function loadInitialState(): PersistedPlatformState {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -366,7 +440,13 @@ export default function App() {
   const [salonModalMode, setSalonModalMode] = useState<'consultation' | 'care' | null>(null);
   const [pendingScrollSection, setPendingScrollSection] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const {user, profile, loading: authLoading, isPasswordRecovery} = useAuth();
+  const {
+    user,
+    profile,
+    loading: authLoading,
+    isPasswordRecovery,
+    getAccessToken,
+  } = useAuth();
   const canAccessAdmin = useMemo(
     () => Boolean(user?.email && user.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL),
     [user?.email]
@@ -377,6 +457,74 @@ export default function App() {
       setActiveView('storefront');
     }
   }, [activeView, authLoading, canAccessAdmin]);
+
+  const signedInPartnerStoreId = useMemo(() => {
+    if (!user?.id) return null;
+    const cleanEmail = (user.email ?? '').trim().toLowerCase();
+    return (
+      resellers.find(
+        (r) =>
+          r.userId === user.id || (cleanEmail && r.email.trim().toLowerCase() === cleanEmail)
+      )?.id ?? null
+    );
+  }, [resellers, user?.email, user?.id]);
+
+  useEffect(() => {
+    if (signedInPartnerStoreId) {
+      setActiveResellerId(signedInPartnerStoreId);
+    }
+  }, [signedInPartnerStoreId]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    const userEmail = (user.email ?? '').trim().toLowerCase();
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const token = await getAccessToken();
+        if (!token || cancelled) return;
+        const response = await fetch('/api/auth/reseller-store', {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        });
+        if (!response.ok || cancelled) return;
+        const payload = (await response.json()) as {
+          ok?: boolean;
+          store?: Parameters<typeof mapServerStoreToResellerAccount>[0] | null;
+        };
+        if (!payload.ok || !payload.store || cancelled) return;
+
+        const storePayload = payload.store;
+        setResellers((prev) => {
+          const existingIdx = prev.findIndex(
+            (r) =>
+              r.id === storePayload.id ||
+              (storePayload.userId && r.userId === storePayload.userId) ||
+              (userEmail && r.email.trim().toLowerCase() === userEmail)
+          );
+          const mapped = mapServerStoreToResellerAccount(
+            storePayload,
+            existingIdx >= 0 ? prev[existingIdx] : undefined
+          );
+          if (existingIdx >= 0) {
+            const next = [...prev];
+            next[existingIdx] = mapped;
+            return next;
+          }
+          return [mapped, ...prev];
+        });
+        setActiveResellerId(storePayload.id);
+      } catch {
+        // Non-blocking sync fallback to local state
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [getAccessToken, user?.email, user?.id]);
 
   const openAuthModal = (mode: 'signin' | 'signup' = 'signin') => {
     setAuthModalMode(mode);
@@ -988,30 +1136,105 @@ export default function App() {
     bankDetails: BankDetails;
     customDomain?: string;
   }) => {
+    const cleanEmail = payload.email.trim().toLowerCase();
     const cleanedDomain = payload.customDomain ? normalizeDomain(payload.customDomain) : '';
+    const existingMatch = resellers.find(
+      (r) => (user?.id && r.userId === user.id) || r.email.trim().toLowerCase() === cleanEmail
+    );
+    const localId = existingMatch?.id ?? `res-${Date.now()}`;
     const newAccount: ResellerAccount = {
-      id: `res-${Date.now()}`,
-      ownerName: payload.ownerName,
-      email: payload.email,
-      boutiqueName: payload.boutiqueName,
+      id: localId,
+      userId: user?.id ?? existingMatch?.userId,
+      ownerName: payload.ownerName.trim(),
+      email: cleanEmail,
+      boutiqueName: payload.boutiqueName.trim(),
       slug: payload.slug,
-      status: 'pending_approval',
-      joinedAt: new Date().toLocaleDateString('en-US', {
-        month: 'short',
-        day: '2-digit',
-        year: 'numeric',
-      }),
+      status: existingMatch?.status ?? 'pending_approval',
+      managedByAdmin: existingMatch?.managedByAdmin,
+      emblemUrl: existingMatch?.emblemUrl,
+      joinedAt:
+        existingMatch?.joinedAt ??
+        new Date().toLocaleDateString('en-US', {
+          month: 'short',
+          day: '2-digit',
+          year: 'numeric',
+        }),
       bankDetails: payload.bankDetails,
       payoutAccount: formatBankSummary(payload.bankDetails),
-      customDomain: cleanedDomain,
-      customDomainStatus: cleanedDomain ? 'pending_dns' : 'none',
-      listings: [],
+      customDomain: cleanedDomain || existingMatch?.customDomain || '',
+      customDomainStatus: cleanedDomain
+        ? 'pending_dns'
+        : existingMatch?.customDomainStatus ?? 'none',
+      storeTagline: existingMatch?.storeTagline,
+      whatsappNumber: existingMatch?.whatsappNumber,
+      listings: existingMatch?.listings ?? [],
     };
-    setResellers((prev) => [newAccount, ...prev]);
-    setActiveResellerId(newAccount.id);
+    setResellers((prev) => {
+      const idx = prev.findIndex((r) => r.id === localId);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = newAccount;
+        return next;
+      }
+      return [newAccount, ...prev];
+    });
+    setActiveResellerId(localId);
     showToast(
       `Seller sign-up submitted for ${newAccount.boutiqueName}! Awaiting ${BRAND_NAME} Admin approval.`
     );
+
+    if (user?.id) {
+      void (async () => {
+        try {
+          const token = await getAccessToken();
+          if (!token) return;
+          const response = await fetch('/api/auth/reseller-store', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              ownerName: newAccount.ownerName,
+              boutiqueName: newAccount.boutiqueName,
+              slug: newAccount.slug,
+              customDomain: cleanedDomain,
+              bankDetails: newAccount.bankDetails,
+            }),
+          });
+          if (!response.ok) return;
+          const result = (await response.json()) as {
+            ok?: boolean;
+            store?: Parameters<typeof mapServerStoreToResellerAccount>[0];
+          };
+          if (!result.ok || !result.store) return;
+
+          const serverStore = result.store;
+          setResellers((prev) => {
+            const idx = prev.findIndex(
+              (r) =>
+                r.id === serverStore.id ||
+                r.id === localId ||
+                (user?.id && r.userId === user.id) ||
+                r.email.trim().toLowerCase() === cleanEmail
+            );
+            const mapped = mapServerStoreToResellerAccount(
+              serverStore,
+              idx >= 0 ? prev[idx] : undefined
+            );
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = mapped;
+              return next;
+            }
+            return [mapped, ...prev];
+          });
+          setActiveResellerId(serverStore.id);
+        } catch {
+          // Retain local registration if network sync fails
+        }
+      })();
+    }
   };
 
   const handleAdminCreateStore = (payload: {
@@ -1930,6 +2153,17 @@ export default function App() {
               orders={orders}
               withdrawals={withdrawals}
               settings={settings}
+              signedInUser={
+                user
+                  ? {
+                      id: user.id,
+                      email: user.email,
+                      fullName: profile?.full_name ?? null,
+                    }
+                  : undefined
+              }
+              isAdminView={canAccessAdmin}
+              onOpenAuth={openAuthModal}
               onSelectReseller={setActiveResellerId}
               onRegisterReseller={handleRegisterReseller}
               onUpdateBankDetails={handleUpdateBankDetails}
@@ -2709,6 +2943,57 @@ export default function App() {
             isOpen={isAuthModalOpen}
             initialMode={authModalMode}
             onClose={() => setIsAuthModalOpen(false)}
+            onNavigatePortal={(portal) => {
+              if (portal === 'admin' && !canAccessAdmin) return;
+              setActiveView(portal);
+              window.scrollTo({top: 0, behavior: 'smooth'});
+            }}
+            onPartnerSuccess={(track, details) => {
+              const targetEmail = (details?.email || user?.email || '').trim().toLowerCase();
+              if (targetEmail === SUPER_ADMIN_EMAIL) {
+                setActiveView('admin');
+                window.scrollTo({top: 0, behavior: 'smooth'});
+                return;
+              }
+
+              if (track === 'supplier') {
+                setActiveView('supplier');
+                window.scrollTo({top: 0, behavior: 'smooth'});
+                return;
+              }
+
+              if (track === 'reseller') {
+                if (details?.boutiqueName && targetEmail) {
+                  const hasStore = resellers.some(
+                    (r) =>
+                      (user?.id && r.userId === user.id) ||
+                      r.email.trim().toLowerCase() === targetEmail
+                  );
+                  if (!hasStore) {
+                    const baseSlug =
+                      details.boutiqueName
+                        .toLowerCase()
+                        .trim()
+                        .replace(/[^a-z0-9]+/g, '-')
+                        .replace(/^-+|-+$/g, '') || 'boutique';
+                    handleRegisterReseller({
+                      ownerName: details.fullName?.trim() || targetEmail.split('@')[0],
+                      email: targetEmail,
+                      boutiqueName: details.boutiqueName.trim(),
+                      slug: baseSlug,
+                      bankDetails: {
+                        accountHolderName: details.fullName?.trim() || targetEmail.split('@')[0],
+                        bankName: '',
+                        accountNumber: '',
+                        routingOrIfsc: '',
+                      },
+                    });
+                  }
+                }
+                setActiveView('reseller');
+                window.scrollTo({top: 0, behavior: 'smooth'});
+              }
+            }}
           />
         )}
       </Suspense>

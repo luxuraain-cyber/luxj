@@ -137,7 +137,8 @@ async function startServer() {
       appType: 'spa',
     });
 
-    // HMR is disabled in the preview environment; serve Vite's client helpers without opening a WebSocket.
+    // HMR is disabled in the preview environment; provide a no-op connected transport so
+    // neither WebSocket connection errors nor SendBeforeConnectError (e.g. from vite-plugin-pwa) occur.
     app.get('/@vite/client', async (_req: Request, res: Response, next) => {
       try {
         const transformed = await vite.transformRequest('/@vite/client');
@@ -145,10 +146,10 @@ async function startServer() {
           next();
           return;
         }
-        const safeCode = transformed.code.replace(
-          'transport.connect(createHMRHandler(handleMessage));',
-          '/* HMR disabled: WebSocket connection skipped */'
-        );
+        const safeCode = transformed.code
+          .replaceAll('await wsTransport.connect(handlers);', 'return;')
+          .replace('await wsTransport.disconnect();', 'return;')
+          .replace('wsTransport.send(data);', 'return;');
         res.status(200).type('application/javascript').send(safeCode);
       } catch {
         next();

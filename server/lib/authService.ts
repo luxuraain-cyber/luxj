@@ -41,6 +41,7 @@ const signUpSchema = z.object({
   fullName: z.string().trim().min(1).max(120),
   phone: z.string().trim().max(30).optional(),
   requestedTrack: z.enum(['reseller', 'supplier']),
+  boutiqueName: z.string().trim().max(100).optional(),
 });
 
 const loginSchema = z.object({
@@ -61,6 +62,41 @@ const updatePasswordSchema = z.object({
 const googleExchangeSchema = z.object({
   code: z.string().trim().min(16).max(256),
 });
+
+const resellerStoreInputSchema = z.object({
+  ownerName: z.string().trim().min(1).max(120),
+  boutiqueName: z.string().trim().min(2).max(100),
+  slug: z.string().trim().min(2).max(60).optional(),
+  customDomain: z.string().trim().max(120).optional(),
+  bankDetails: z
+    .object({
+      accountHolderName: z.string().trim().max(120).default(''),
+      bankName: z.string().trim().max(120).default(''),
+      accountNumber: z.string().trim().max(60).default(''),
+      routingOrIfsc: z.string().trim().max(40).default(''),
+    })
+    .optional(),
+});
+
+function sanitizeStoreSlug(raw: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 42);
+  return cleaned.length >= 2 ? cleaned : `store-${Math.floor(1000 + Math.random() * 8999)}`;
+}
+
+function sanitizeCustomDomain(raw?: string): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '');
+}
 
 function resolveBootstrapEmail(): string {
   return (process.env.ADMIN_BOOTSTRAP_EMAIL || 'luxuraain@gmail.com').trim().toLowerCase();
@@ -195,13 +231,6 @@ export async function authenticateBearerHeader(
 }
 
 export async function localSignUpResult(payload: unknown): Promise<ServiceResult> {
-  if (isServerSupabaseConfigured()) {
-    return {
-      status: 400,
-      body: {error: 'Use Supabase client registration when Supabase is configured.'},
-    };
-  }
-
   const parsed = signUpSchema.safeParse(payload);
   if (!parsed.success) {
     return {
@@ -213,13 +242,109 @@ export async function localSignUpResult(payload: unknown): Promise<ServiceResult
     };
   }
 
-  const isBootstrapEmail = parsed.data.email.trim().toLowerCase() === resolveBootstrapEmail();
+  const cleanEmail = parsed.data.email.trim().toLowerCase();
+  const cleanName = parsed.data.fullName.trim();
+  const cleanPhone = (parsed.data.phone ?? '').trim();
+  const safeTrack = parsed.data.requestedTrack === 'supplier' ? 'supplier' : 'reseller';
+  const isBootstrapEmail = cleanEmail === resolveBootstrapEmail();
+
+  if (isServerSupabaseConfigured()) {
+    // Owner Admin bootstrap email must verify ownership via Supabase email or Google OAuth.
+    if (isBootstrapEmail) {
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          useClientSignUp: true,
+        },
+      };
+    }
+
+    const admin = getSupabaseAdmin();
+    const {data: createdData, error: createError} = await admin.auth.admin.createUser({
+      email: cleanEmail,
+      password: parsed.data.password,
+      email_confirm: true,
+      user_metadata: {
+        full_name: cleanName,
+        phone: cleanPhone || null,
+        requested_track: safeTrack,
+      },
+    });
+
+    if (createError || !createdData.user) {
+      const msg = (createError?.message || '').toLowerCase();
+      if (msg.includes('already') || msg.includes('registered') || msg.includes('exists')) {
+        return {
+          status: 409,
+          body: {
+            error: 'An account with this email already exists. Please sign in instead.',
+          },
+        };
+      }
+      return {
+        status: 400,
+        body: {
+          error: createError?.message || 'Unable to create your partner account right now.',
+        },
+      };
+    }
+
+    const userId = createdData.user.id;
+
+    await admin.from('profiles').upsert(
+      {
+        id: userId,
+        email: cleanEmail,
+        full_name: cleanName,
+        phone: cleanPhone,
+        is_active: true,
+      },
+      {onConflict: 'id'}
+    );
+
+    await admin.from('user_roles').upsert(
+      [
+        {user_id: userId, role: 'customer'},
+        {user_id: userId, role: safeTrack},
+      ],
+      {onConflict: 'user_id,role', ignoreDuplicates: true}
+    );
+
+    if (safeTrack === 'reseller') {
+      await admin
+        .from('reseller_profiles')
+        .update({user_id: userId})
+        .eq('owner_email', cleanEmail)
+        .is('user_id', null);
+
+      const requestedBoutique = (parsed.data.boutiqueName ?? '').trim();
+      if (requestedBoutique.length >= 2) {
+        await createOrLinkResellerStoreForUser(admin, {
+          userId,
+          email: cleanEmail,
+          ownerName: cleanName,
+          boutiqueName: requestedBoutique,
+        });
+      }
+    }
+
+    return {
+      status: 201,
+      body: {
+        ok: true,
+        useSupabasePasswordLogin: true,
+        message: 'Partner account created! Signing you in...',
+      },
+    };
+  }
+
   const created = createLocalUser({
-    email: parsed.data.email,
+    email: cleanEmail,
     password: parsed.data.password,
-    fullName: parsed.data.fullName,
-    phone: parsed.data.phone,
-    requestedTrack: parsed.data.requestedTrack,
+    fullName: cleanName,
+    phone: cleanPhone || undefined,
+    requestedTrack: safeTrack,
     isBootstrapEmail,
   });
 
@@ -235,7 +360,7 @@ export async function localSignUpResult(payload: unknown): Promise<ServiceResult
       account: toPublicLocalUser(created.user),
       message: isBootstrapEmail
         ? 'Account created for Super Admin email. Click "Activate Super Admin" to unlock Owner Admin access.'
-        : 'Partner account created. Super Admin approval is required before full store/supplier settlement unlocks.',
+        : 'Partner account created. You can now open and set up your store.',
     },
   };
 }
@@ -390,6 +515,349 @@ export async function updatePasswordResult(
   return {status: 200, body: {ok: true, message: 'Your password has been updated.'}};
 }
 
+async function createOrLinkResellerStoreForUser(
+  admin: ReturnType<typeof getSupabaseAdmin>,
+  params: {
+    userId: string;
+    email: string;
+    ownerName: string;
+    boutiqueName: string;
+    slug?: string;
+    customDomain?: string;
+    bankDetails?: {
+      accountHolderName: string;
+      bankName: string;
+      accountNumber: string;
+      routingOrIfsc: string;
+    };
+  }
+) {
+  const cleanEmail = params.email.trim().toLowerCase();
+  const holder = (params.bankDetails?.accountHolderName || params.ownerName).trim();
+  const bankName = (params.bankDetails?.bankName || '').trim();
+  const accountNumber = (params.bankDetails?.accountNumber || '').trim();
+  const ifsc = (params.bankDetails?.routingOrIfsc || '').trim().toUpperCase();
+  const last4 = accountNumber.length >= 4 ? accountNumber.slice(-4) : accountNumber;
+  const cleanDomain = sanitizeCustomDomain(params.customDomain);
+
+  // Check if profile already exists for this user_id, or unclaimed matching owner_email
+  const {data: existingByUser} = await admin
+    .from('reseller_profiles')
+    .select('id, user_id, approval_status, managed_by_admin, created_at')
+    .eq('user_id', params.userId)
+    .maybeSingle();
+
+  let profileRow = existingByUser;
+  if (!profileRow && cleanEmail) {
+    const {data: unclaimedByEmail} = await admin
+      .from('reseller_profiles')
+      .select('id, user_id, approval_status, managed_by_admin, created_at')
+      .eq('owner_email', cleanEmail)
+      .is('user_id', null)
+      .maybeSingle();
+    if (unclaimedByEmail) {
+      const {data: linked} = await admin
+        .from('reseller_profiles')
+        .update({user_id: params.userId})
+        .eq('id', unclaimedByEmail.id)
+        .select('id, user_id, approval_status, managed_by_admin, created_at')
+        .single();
+      profileRow = linked ?? unclaimedByEmail;
+    }
+  }
+
+  if (!profileRow) {
+    const {data: insertedProfile, error: profileErr} = await admin
+      .from('reseller_profiles')
+      .insert({
+        user_id: params.userId,
+        owner_name: params.ownerName.trim(),
+        owner_email: cleanEmail,
+        approval_status: 'pending_approval',
+        managed_by_admin: false,
+        bank_account_holder: holder,
+        bank_name: bankName,
+        bank_account_number: accountNumber,
+        bank_account_last4: last4,
+        bank_ifsc: ifsc,
+      })
+      .select('id, user_id, approval_status, managed_by_admin, created_at')
+      .single();
+
+    if (profileErr || !insertedProfile) {
+      throw new Error(profileErr?.message || 'Unable to create reseller profile.');
+    }
+    profileRow = insertedProfile;
+  } else {
+    await admin
+      .from('reseller_profiles')
+      .update({
+        owner_name: params.ownerName.trim(),
+        owner_email: cleanEmail,
+        ...(bankName || accountNumber || ifsc
+          ? {
+              bank_account_holder: holder,
+              bank_name: bankName,
+              bank_account_number: accountNumber,
+              bank_account_last4: last4,
+              bank_ifsc: ifsc,
+            }
+          : {}),
+      })
+      .eq('id', profileRow.id);
+  }
+
+  const {data: existingStore} = await admin
+    .from('reseller_stores')
+    .select('id, store_name, slug, custom_domain, custom_domain_status, tagline, whatsapp_number, is_live')
+    .eq('reseller_id', profileRow.id)
+    .maybeSingle();
+
+  let storeRow = existingStore;
+  const baseSlug = sanitizeStoreSlug(params.slug || params.boutiqueName);
+
+  if (!storeRow) {
+    let candidateSlug = baseSlug;
+    const {data: slugCollision} = await admin
+      .from('reseller_stores')
+      .select('id')
+      .eq('slug', candidateSlug)
+      .maybeSingle();
+    if (slugCollision) {
+      candidateSlug = `${baseSlug.slice(0, 38)}-${Math.floor(10 + Math.random() * 89)}`;
+    }
+
+    const {data: insertedStore, error: storeErr} = await admin
+      .from('reseller_stores')
+      .insert({
+        reseller_id: profileRow.id,
+        store_name: params.boutiqueName.trim(),
+        slug: candidateSlug,
+        custom_domain: cleanDomain || null,
+        custom_domain_status: cleanDomain ? 'pending_dns' : 'none',
+        is_live: false,
+      })
+      .select('id, store_name, slug, custom_domain, custom_domain_status, tagline, whatsapp_number, is_live')
+      .single();
+
+    if (storeErr || !insertedStore) {
+      throw new Error(storeErr?.message || 'Unable to create reseller store.');
+    }
+    storeRow = insertedStore;
+  } else {
+    const {data: updatedStore} = await admin
+      .from('reseller_stores')
+      .update({
+        store_name: params.boutiqueName.trim(),
+        ...(cleanDomain
+          ? {
+              custom_domain: cleanDomain,
+              custom_domain_status: 'pending_dns',
+            }
+          : {}),
+      })
+      .eq('id', storeRow.id)
+      .select('id, store_name, slug, custom_domain, custom_domain_status, tagline, whatsapp_number, is_live')
+      .single();
+    if (updatedStore) {
+      storeRow = updatedStore;
+    }
+  }
+
+  return {
+    id: profileRow.id,
+    userId: params.userId,
+    ownerName: params.ownerName.trim(),
+    email: cleanEmail,
+    boutiqueName: storeRow.store_name,
+    slug: storeRow.slug,
+    status: profileRow.approval_status,
+    managedByAdmin: Boolean(profileRow.managed_by_admin),
+    joinedAt: profileRow.created_at,
+    bankDetails: {
+      accountHolderName: holder,
+      bankName,
+      accountNumber,
+      routingOrIfsc: ifsc,
+    },
+    customDomain: storeRow.custom_domain ?? '',
+    customDomainStatus: storeRow.custom_domain_status ?? 'none',
+    storeTagline: storeRow.tagline ?? '',
+    whatsappNumber: storeRow.whatsapp_number ?? '',
+  };
+}
+
+export async function getMyResellerStoreResult(authUser: AuthenticatedUser): Promise<ServiceResult> {
+  if (!isServerSupabaseConfigured()) {
+    return {status: 200, body: {ok: true, store: null}};
+  }
+
+  const admin = getSupabaseAdmin();
+  const cleanEmail = authUser.email.trim().toLowerCase();
+
+  let {data: rp} = await admin
+    .from('reseller_profiles')
+    .select(
+      'id, user_id, owner_name, owner_email, approval_status, managed_by_admin, bank_account_holder, bank_name, bank_account_number, bank_ifsc, created_at'
+    )
+    .eq('user_id', authUser.id)
+    .maybeSingle();
+
+  if (!rp && cleanEmail) {
+    const {data: unclaimed} = await admin
+      .from('reseller_profiles')
+      .select(
+        'id, user_id, owner_name, owner_email, approval_status, managed_by_admin, bank_account_holder, bank_name, bank_account_number, bank_ifsc, created_at'
+      )
+      .eq('owner_email', cleanEmail)
+      .is('user_id', null)
+      .maybeSingle();
+    if (unclaimed) {
+      await admin
+        .from('reseller_profiles')
+        .update({user_id: authUser.id})
+        .eq('id', unclaimed.id);
+      rp = {...unclaimed, user_id: authUser.id};
+    }
+  }
+
+  if (!rp) {
+    return {status: 200, body: {ok: true, store: null}};
+  }
+
+  const {data: rs} = await admin
+    .from('reseller_stores')
+    .select('id, store_name, slug, tagline, whatsapp_number, custom_domain, custom_domain_status, is_live')
+    .eq('reseller_id', rp.id)
+    .maybeSingle();
+
+  if (!rs) {
+    return {status: 200, body: {ok: true, store: null}};
+  }
+
+  const {data: listings} = await admin
+    .from('reseller_listings')
+    .select('product_id, retail_price')
+    .eq('reseller_store_id', rs.id)
+    .eq('is_active', true);
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      store: {
+        id: rp.id,
+        userId: authUser.id,
+        ownerName: rp.owner_name || cleanEmail.split('@')[0],
+        email: rp.owner_email || cleanEmail,
+        boutiqueName: rs.store_name,
+        slug: rs.slug,
+        status: rp.approval_status,
+        managedByAdmin: Boolean(rp.managed_by_admin),
+        joinedAt: rp.created_at,
+        bankDetails: {
+          accountHolderName: rp.bank_account_holder || '',
+          bankName: rp.bank_name || '',
+          accountNumber: rp.bank_account_number || '',
+          routingOrIfsc: rp.bank_ifsc || '',
+        },
+        customDomain: rs.custom_domain || '',
+        customDomainStatus: rs.custom_domain_status || 'none',
+        storeTagline: rs.tagline || '',
+        whatsappNumber: rs.whatsapp_number || '',
+        listings: Array.isArray(listings)
+          ? listings.map((l: {product_id: string; retail_price: number}) => ({
+              productId: l.product_id,
+              retailPrice: Number(l.retail_price),
+            }))
+          : [],
+      },
+    },
+  };
+}
+
+export async function upsertMyResellerStoreResult(
+  authUser: AuthenticatedUser,
+  payload: unknown
+): Promise<ServiceResult> {
+  const parsed = resellerStoreInputSchema.safeParse(payload);
+  if (!parsed.success) {
+    return {
+      status: 400,
+      body: {
+        error: 'Please enter a valid owner name and store name (at least 2 characters).',
+        details: parsed.error.flatten().fieldErrors,
+      },
+    };
+  }
+
+  if (!isServerSupabaseConfigured()) {
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        persistedLocallyOnly: true,
+      },
+    };
+  }
+
+  try {
+    const admin = getSupabaseAdmin();
+    const cleanEmail = authUser.email.trim().toLowerCase();
+
+    // Ensure baseline profile & reseller role exist so FKs never fail
+    const {data: existingProfile} = await admin
+      .from('profiles')
+      .select('id, full_name, phone')
+      .eq('id', authUser.id)
+      .maybeSingle();
+
+    await admin.from('profiles').upsert(
+      {
+        id: authUser.id,
+        email: cleanEmail,
+        full_name: existingProfile?.full_name || parsed.data.ownerName,
+        phone: existingProfile?.phone || '',
+        is_active: true,
+      },
+      {onConflict: 'id'}
+    );
+
+    await admin.from('user_roles').upsert(
+      [
+        {user_id: authUser.id, role: 'customer'},
+        {user_id: authUser.id, role: 'reseller'},
+      ],
+      {onConflict: 'user_id,role', ignoreDuplicates: true}
+    );
+
+    const store = await createOrLinkResellerStoreForUser(admin, {
+      userId: authUser.id,
+      email: cleanEmail,
+      ownerName: parsed.data.ownerName,
+      boutiqueName: parsed.data.boutiqueName,
+      slug: parsed.data.slug,
+      customDomain: parsed.data.customDomain,
+      bankDetails: parsed.data.bankDetails,
+    });
+
+    return {
+      status: 201,
+      body: {
+        ok: true,
+        store: {...store, listings: []},
+      },
+    };
+  } catch (err) {
+    return {
+      status: 500,
+      body: {
+        error: err instanceof Error ? err.message : 'Unable to save your reseller store right now.',
+      },
+    };
+  }
+}
+
 export async function registerIntentResult(
   authUser: AuthenticatedUser,
   payload: unknown
@@ -418,19 +886,45 @@ export async function registerIntentResult(
 
   const admin = getSupabaseAdmin();
   const {requestedTrack, fullName, phone} = parsed.data;
+  const cleanEmail = authUser.email.trim().toLowerCase();
+
+  const {data: existingProfile} = await admin
+    .from('profiles')
+    .select('id, full_name, phone')
+    .eq('id', authUser.id)
+    .maybeSingle();
 
   const {error: upsertError} = await admin.from('profiles').upsert(
     {
       id: authUser.id,
-      email: authUser.email,
-      full_name: fullName ?? '',
-      phone: phone ?? '',
+      email: cleanEmail,
+      full_name: fullName || existingProfile?.full_name || '',
+      phone: phone ?? existingProfile?.phone ?? '',
+      is_active: true,
     },
     {onConflict: 'id'}
   );
 
   if (upsertError) {
     return {status: 500, body: {error: 'Unable to save user profile details.'}};
+  }
+
+  if (cleanEmail !== resolveBootstrapEmail()) {
+    await admin.from('user_roles').upsert(
+      [
+        {user_id: authUser.id, role: 'customer'},
+        {user_id: authUser.id, role: requestedTrack},
+      ],
+      {onConflict: 'user_id,role', ignoreDuplicates: true}
+    );
+
+    if (requestedTrack === 'reseller') {
+      await admin
+        .from('reseller_profiles')
+        .update({user_id: authUser.id})
+        .eq('owner_email', cleanEmail)
+        .is('user_id', null);
+    }
   }
 
   await admin.from('audit_logs').insert({
@@ -447,7 +941,7 @@ export async function registerIntentResult(
     body: {
       ok: true,
       requestedTrack,
-      message: `Account registered for ${requestedTrack} onboarding. Super Admin approval is required before partner access activates.`,
+      message: `Account registered for ${requestedTrack} onboarding.`,
     },
   };
 }

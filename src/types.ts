@@ -164,6 +164,7 @@ export interface BankDetails {
 
 export interface ResellerAccount {
   id: string;
+  userId?: string;
   ownerName: string;
   email: string;
   boutiqueName: string;

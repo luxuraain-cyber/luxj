@@ -52,6 +52,12 @@ import {
 import {shareOrDownloadResellerCard} from '../utils/shareCard';
 import {ResilientImage} from './ResilientImage';
 
+interface SignedInPartnerInfo {
+  id?: string;
+  email?: string;
+  fullName?: string | null;
+}
+
 interface ResellerPortalProps {
   products: JewelryPiece[];
   resellers: ResellerAccount[];
@@ -59,6 +65,9 @@ interface ResellerPortalProps {
   orders: PlatformOrder[];
   withdrawals: WithdrawalRequest[];
   settings: PlatformSettings;
+  signedInUser?: SignedInPartnerInfo;
+  isAdminView?: boolean;
+  onOpenAuth?: (mode?: 'signin' | 'signup') => void;
   onSelectReseller: (resellerId: string) => void;
   onRegisterReseller: (payload: {
     ownerName: string;
@@ -113,6 +122,9 @@ export function ResellerPortal({
   orders,
   withdrawals,
   settings,
+  signedInUser,
+  isAdminView = false,
+  onOpenAuth,
   onSelectReseller,
   onRegisterReseller,
   onUpdateBankDetails,
@@ -199,10 +211,49 @@ export function ResellerPortal({
   const [custPayment, setCustPayment] = useState<PaymentMethod>('card');
   const [manualFeedback, setManualFeedback] = useState<string>('');
 
-  const activeReseller = useMemo(
-    () => resellers.find((r) => r.id === activeResellerId) ?? resellers[0],
-    [resellers, activeResellerId]
-  );
+  const signedInEmail = (signedInUser?.email ?? '').trim().toLowerCase();
+  const isSignedInPartner = Boolean(signedInEmail);
+
+  const visibleResellers = useMemo(() => {
+    if (isAdminView) return resellers;
+    if (isSignedInPartner) {
+      return resellers.filter(
+        (r) =>
+          (signedInUser?.id && r.userId === signedInUser.id) ||
+          r.email.trim().toLowerCase() === signedInEmail
+      );
+    }
+    return resellers;
+  }, [isAdminView, isSignedInPartner, resellers, signedInEmail, signedInUser?.id]);
+
+  const activeReseller = useMemo(() => {
+    if (isSignedInPartner && !isAdminView) {
+      return (
+        visibleResellers.find((r) => r.id === activeResellerId) ??
+        visibleResellers[0] ??
+        undefined
+      );
+    }
+    return resellers.find((r) => r.id === activeResellerId) ?? resellers[0];
+  }, [activeResellerId, isAdminView, isSignedInPartner, resellers, visibleResellers]);
+
+  const needsStoreSetup = isSignedInPartner && !isAdminView && !activeReseller;
+
+  useEffect(() => {
+    if (!signedInEmail) return;
+    setRegEmail((prev) => prev || signedInEmail);
+    const defaultName = (signedInUser?.fullName ?? '').trim() || signedInEmail.split('@')[0];
+    if (defaultName) {
+      setRegName((prev) => prev || defaultName);
+      setRegHolder((prev) => prev || defaultName);
+    }
+  }, [signedInEmail, signedInUser?.fullName]);
+
+  useEffect(() => {
+    if (needsStoreSetup) {
+      setShowRegisterModal(true);
+    }
+  }, [needsStoreSetup]);
 
   useEffect(() => {
     if (!activeReseller) return;
@@ -596,31 +647,52 @@ export function ResellerPortal({
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
-            <div className="flex items-center gap-2 bg-[#FFFBF9] border border-[#E0C2B5] px-3 py-1.5">
-              <label htmlFor="reseller-switcher" className="text-xs text-[#78523B] whitespace-nowrap">
-                Switch Store:
-              </label>
-              <select
-                id="reseller-switcher"
-                value={activeReseller?.id ?? ''}
-                onChange={(e) => onSelectReseller(e.target.value)}
-                className="text-xs font-medium text-[#522B14] bg-transparent focus:outline-none cursor-pointer"
-              >
-                {resellers.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.boutiqueName}
-                    {r.managedByAdmin ? ' (Admin-Handled)' : ''}
-                    {r.status === 'pending_approval'
-                      ? ' (Pending Approval)'
-                      : r.status === 'paused'
-                        ? ' (Paused)'
-                        : r.status === 'rejected'
-                          ? ' (Declined)'
-                          : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {onOpenAuth && !isSignedInPartner && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth('signin')}
+                  className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 text-xs font-medium bg-[#FFFBF9] border border-[#DFC1B4] text-[#522B14] hover:border-[#8C5A2B] transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <span>Partner Login</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth('signup')}
+                  className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 text-xs font-medium bg-[#FFFBF9] border border-[#B6824B] text-[#522B14] hover:bg-[#F8EAE3] transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <span>Partner Sign Up</span>
+                </button>
+              </>
+            )}
+
+            {(isAdminView || visibleResellers.length > 1) && (
+              <div className="flex items-center gap-2 bg-[#FFFBF9] border border-[#E0C2B5] px-3 py-1.5">
+                <label htmlFor="reseller-switcher" className="text-xs text-[#78523B] whitespace-nowrap">
+                  Switch Store:
+                </label>
+                <select
+                  id="reseller-switcher"
+                  value={activeReseller?.id ?? ''}
+                  onChange={(e) => onSelectReseller(e.target.value)}
+                  className="text-xs font-medium text-[#522B14] bg-transparent focus:outline-none cursor-pointer"
+                >
+                  {visibleResellers.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.boutiqueName}
+                      {r.managedByAdmin ? ' (Admin-Handled)' : ''}
+                      {r.status === 'pending_approval'
+                        ? ' (Pending Approval)'
+                        : r.status === 'paused'
+                          ? ' (Paused)'
+                          : r.status === 'rejected'
+                            ? ' (Declined)'
+                            : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <button
               type="button"
@@ -632,6 +704,29 @@ export function ResellerPortal({
             </button>
           </div>
         </div>
+
+        {needsStoreSetup && (
+          <div className="bg-[#FFFBF9] border border-[#B6824B] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-medium text-[#522B14]">
+                Signed in as {signedInEmail} — Complete your Reseller Store below
+              </p>
+              <p className="text-xs text-[#6E4934] mt-0.5">
+                Choose your boutique name and optional bank account to generate your personal Luxuraa
+                store link.
+              </p>
+            </div>
+            {!showRegisterModal && (
+              <button
+                type="button"
+                onClick={() => setShowRegisterModal(true)}
+                className="min-h-[38px] px-4 py-2 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] transition-colors shrink-0 cursor-pointer"
+              >
+                Open Store Setup
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Fast 1-Step Store Creation & Bank Setup Form */}
         {showRegisterModal && (

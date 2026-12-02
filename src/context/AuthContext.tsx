@@ -30,12 +30,14 @@ interface SignUpInput {
   fullName: string;
   phone?: string;
   requestedTrack: AccountTrack;
+  boutiqueName?: string;
 }
 
 interface ActionResult {
   ok: boolean;
   message: string;
   requiresEmailConfirmation?: boolean;
+  needsEmailConfirmation?: boolean;
 }
 
 interface ServerAccountPayload {
@@ -67,10 +69,12 @@ interface AuthContextValue {
   signUp: (input: SignUpInput) => Promise<ActionResult>;
   signInWithGoogle: (requestedTrack?: AccountTrack) => Promise<ActionResult>;
   signOut: () => Promise<void>;
+  resendConfirmationEmail: (email: string) => Promise<ActionResult>;
   requestPasswordReset: (email: string) => Promise<ActionResult>;
   updatePassword: (newPassword: string, currentPassword?: string) => Promise<ActionResult>;
   updateProfile: (input: {fullName: string; phone: string}) => Promise<ActionResult>;
   claimInitialAdmin: () => Promise<ActionResult>;
+  getAccessToken: () => Promise<string | null>;
   refreshAccount: () => Promise<void>;
   clearPasswordRecovery: () => void;
 }
@@ -379,6 +383,15 @@ export function AuthProvider({children}: {children: ReactNode}) {
     }
   }, [applyServerAccount, loadAccountData, serverToken, supabaseClient]);
 
+  const getAccessToken = useCallback(async (): Promise<string | null> => {
+    if (supabaseClient) {
+      if (session?.access_token) return session.access_token;
+      const {data} = await supabaseClient.auth.getSession();
+      return data.session?.access_token ?? null;
+    }
+    return serverToken;
+  }, [serverToken, session?.access_token, supabaseClient]);
+
   const signIn = useCallback(
     async (email: string, password: string): Promise<ActionResult> => {
       const cleanEmail = email.trim().toLowerCase();
@@ -414,18 +427,35 @@ export function AuthProvider({children}: {children: ReactNode}) {
         }
       }
 
-      const {error} = await supabaseClient.auth.signInWithPassword({
+      const {data: signInData, error} = await supabaseClient.auth.signInWithPassword({
         email: cleanEmail,
         password,
       });
 
       if (error) {
+        const lower = error.message.toLowerCase();
+        if (lower.includes('email not confirmed')) {
+          return {
+            ok: false,
+            needsEmailConfirmation: true,
+            message:
+              'Your email address has not been confirmed yet. Click "Resend Verification Email" below or continue with Google.',
+          };
+        }
         return {ok: false, message: error.message};
+      }
+
+      if (signInData.session) {
+        setSession(signInData.session);
+      }
+      if (signInData.user) {
+        setUser(signInData.user);
+        await loadAccountData(signInData.user);
       }
 
       return {ok: true, message: 'Signed in to Luxuraa.'};
     },
-    [applyServerAccount, supabaseClient]
+    [applyServerAccount, loadAccountData, supabaseClient]
   );
 
   const signUp = useCallback(
@@ -435,10 +465,12 @@ export function AuthProvider({children}: {children: ReactNode}) {
       fullName,
       phone,
       requestedTrack,
+      boutiqueName,
     }: SignUpInput): Promise<ActionResult> => {
       const cleanEmail = email.trim().toLowerCase();
       const cleanName = fullName.trim();
       const cleanPhone = (phone ?? '').trim();
+      const cleanBoutique = (boutiqueName ?? '').trim();
 
       if (!cleanEmail || !cleanName) {
         return {ok: false, message: 'Please provide your full name and email address.'};
@@ -451,7 +483,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
       const safeTrack: AccountTrack = requestedTrack === 'supplier' ? 'supplier' : 'reseller';
       const isBootstrapEmail = cleanEmail === SUPER_ADMIN_EMAIL;
 
-      if (!supabaseClient) {
+      if (!supabaseClient || !isBootstrapEmail) {
         try {
           const response = await fetch('/api/auth/signup', {
             method: 'POST',
@@ -462,35 +494,78 @@ export function AuthProvider({children}: {children: ReactNode}) {
               fullName: cleanName,
               phone: cleanPhone || undefined,
               requestedTrack: safeTrack,
+              boutiqueName: cleanBoutique || undefined,
             }),
           });
           const payload = (await response.json().catch(() => ({}))) as {
             ok?: boolean;
+            useSupabasePasswordLogin?: boolean;
+            useClientSignUp?: boolean;
             token?: string;
             account?: ServerAccountPayload;
             message?: string;
             error?: string;
           };
-          if (!response.ok || !payload.token || !payload.account) {
+
+          if (supabaseClient && response.ok && payload.useSupabasePasswordLogin) {
+            const {data: loginData, error: loginErr} = await supabaseClient.auth.signInWithPassword({
+              email: cleanEmail,
+              password,
+            });
+            if (loginErr) {
+              return {
+                ok: false,
+                message:
+                  loginErr.message ||
+                  'Account created, please sign in with your email and password.',
+              };
+            }
+            if (loginData.session) {
+              setSession(loginData.session);
+            }
+            if (loginData.user) {
+              setUser(loginData.user);
+              await loadAccountData(loginData.user);
+            }
             return {
-              ok: false,
-              message: payload.error || 'Could not create your account.',
+              ok: true,
+              requiresEmailConfirmation: false,
+              message:
+                safeTrack === 'reseller'
+                  ? 'Reseller account created and signed in!'
+                  : 'Wholesaler account created and signed in!',
             };
           }
-          setServerToken(payload.token);
-          applyServerAccount(payload.account);
-          return {
-            ok: true,
-            requiresEmailConfirmation: false,
-            message:
-              payload.message ||
-              (isBootstrapEmail
-                ? 'Account created for Super Admin email. Click "Activate Super Admin" to unlock Owner Admin access.'
-                : 'Partner account created. Super Admin approval unlocks full partner portal capabilities.'),
-          };
+
+          if (!payload.useClientSignUp) {
+            if (!response.ok || !payload.token || !payload.account) {
+              return {
+                ok: false,
+                message: payload.error || 'Could not create your account.',
+              };
+            }
+            setServerToken(payload.token);
+            applyServerAccount(payload.account);
+            return {
+              ok: true,
+              requiresEmailConfirmation: false,
+              message:
+                payload.message ||
+                (isBootstrapEmail
+                  ? 'Account created for Super Admin email. Click "Activate Super Admin" to unlock Owner Admin access.'
+                  : 'Partner account created! You can now open and set up your store.'),
+            };
+          }
         } catch {
-          return {ok: false, message: 'Unable to reach the Luxuraa registration server.'};
+          if (!supabaseClient) {
+            return {ok: false, message: 'Unable to reach the Luxuraa registration server.'};
+          }
+          // Fall through to Supabase client signup if backend request failed unexpectedly
         }
+      }
+
+      if (!supabaseClient) {
+        return {ok: false, message: 'Unable to reach the Luxuraa registration server.'};
       }
 
       const {data, error} = await supabaseClient.auth.signUp({
@@ -539,10 +614,35 @@ export function AuthProvider({children}: {children: ReactNode}) {
           ? 'Account created. Please check your email inbox to confirm your address before signing in.'
           : isBootstrapEmail
             ? 'Account created for Super Admin email. Activate Owner Admin access from your Account or Owner Admin tab.'
-            : 'Partner account created. Super Admin approval unlocks full store and settlement access.',
+            : 'Partner account created and signed in!',
       };
     },
     [applyServerAccount, loadAccountData, supabaseClient]
+  );
+
+  const resendConfirmationEmail = useCallback(
+    async (email: string): Promise<ActionResult> => {
+      const cleanEmail = email.trim().toLowerCase();
+      if (!cleanEmail) {
+        return {ok: false, message: 'Enter your email address first.'};
+      }
+      if (!supabaseClient) {
+        return {ok: false, message: 'Email confirmation is not required for your account.'};
+      }
+      const {error} = await supabaseClient.auth.resend({
+        type: 'signup',
+        email: cleanEmail,
+        options: {emailRedirectTo: window.location.origin},
+      });
+      if (error) {
+        return {ok: false, message: error.message};
+      }
+      return {
+        ok: true,
+        message: 'Verification email sent! Please check your inbox and spam folder.',
+      };
+    },
+    [supabaseClient]
   );
 
   const signOut = useCallback(async () => {
@@ -760,7 +860,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
         const popup = window.open(
           'about:blank',
           'luxuraa_google_oauth',
-          'width=520,height=660,noopener=no'
+          'width=520,height=660,resizable=yes,scrollbars=yes'
         );
 
         if (!popup) {
@@ -784,7 +884,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
           }
           return {
             ok: false,
-            message: 'Popup was blocked by your browser. Please allow popups for Google sign-in.',
+            message: 'Popup was blocked by your browser. Please allow popups or sign up with email below.',
           };
         }
 
@@ -820,8 +920,12 @@ export function AuthProvider({children}: {children: ReactNode}) {
           };
 
           const pollTimer = window.setInterval(() => {
-            if (popup.closed) {
-              finish({ok: false, message: 'Google sign-in window was closed before completing.'});
+            try {
+              if (popup.closed) {
+                finish({ok: false, message: 'Google sign-in window was closed before completing.'});
+              }
+            } catch {
+              // Ignore cross-origin checks while navigating
             }
           }, 400);
 
@@ -923,7 +1027,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
       const popup = window.open(
         'about:blank',
         'luxuraa_google_oauth',
-        'width=520,height=660,noopener=no'
+        'width=520,height=660,resizable=yes,scrollbars=yes'
       );
       if (!popup) {
         return {
@@ -1046,21 +1150,25 @@ export function AuthProvider({children}: {children: ReactNode}) {
       signUp,
       signInWithGoogle,
       signOut,
+      resendConfirmationEmail,
       requestPasswordReset,
       updatePassword,
       updateProfile,
       claimInitialAdmin,
+      getAccessToken,
       refreshAccount,
       clearPasswordRecovery: () => setIsPasswordRecovery(false),
     }),
     [
       claimInitialAdmin,
+      getAccessToken,
       googleOAuthConfigured,
       isPasswordRecovery,
       loading,
       profile,
       refreshAccount,
       requestPasswordReset,
+      resendConfirmationEmail,
       resellerStatus,
       roles,
       schemaNotice,

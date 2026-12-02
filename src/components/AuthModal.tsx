@@ -1,5 +1,5 @@
-import {useEffect, useState, type FormEvent} from 'react';
-import {CheckCircle2, Eye, EyeOff, KeyRound, ShieldCheck, User, X} from 'lucide-react';
+import {useEffect, useRef, useState, type FormEvent} from 'react';
+import {CheckCircle2, Eye, EyeOff, KeyRound, ShieldCheck, Store, User, X} from 'lucide-react';
 import {BRAND_NAME} from '../data/catalog';
 import {useAuth} from '../context/AuthContext';
 import {SUPER_ADMIN_EMAIL, type AccountTrack} from '../lib/supabase';
@@ -8,6 +8,11 @@ interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialMode?: 'signin' | 'signup' | 'reset';
+  onPartnerSuccess?: (
+    track: AccountTrack,
+    details?: {boutiqueName?: string; email?: string; fullName?: string}
+  ) => void;
+  onNavigatePortal?: (portal: 'reseller' | 'supplier' | 'admin') => void;
 }
 
 type ModalMode = 'signin' | 'signup' | 'reset' | 'update-password' | 'account';
@@ -25,7 +30,13 @@ const TRACK_OPTIONS: {value: AccountTrack; label: string; helper: string}[] = [
   },
 ];
 
-export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalProps) {
+export function AuthModal({
+  isOpen,
+  onClose,
+  initialMode = 'signin',
+  onPartnerSuccess,
+  onNavigatePortal,
+}: AuthModalProps) {
   const {
     user,
     profile,
@@ -40,6 +51,7 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
     signUp,
     signInWithGoogle,
     signOut,
+    resendConfirmationEmail,
     requestPasswordReset,
     updatePassword,
     updateProfile,
@@ -55,25 +67,44 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
   const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
+  const [boutiqueName, setBoutiqueName] = useState('');
   const [requestedTrack, setRequestedTrack] = useState<AccountTrack>('reseller');
   const [showChangePassword, setShowChangePassword] = useState(false);
+  const [showResendVerification, setShowResendVerification] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{type: 'error' | 'success'; text: string} | null>(null);
+  const wasOpenRef = useRef(false);
+  const authFlowClosingRef = useRef(false);
 
   useEffect(() => {
-    if (!isOpen) return;
-    setFeedback(null);
-    setShowPassword(false);
-    setShowChangePassword(false);
-    setCurrentPassword('');
-    setConfirmPassword('');
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      authFlowClosingRef.current = false;
+      return;
+    }
+
+    const justOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
+
+    if (justOpened) {
+      setFeedback(null);
+      setShowPassword(false);
+      setShowChangePassword(false);
+      setShowResendVerification(false);
+      setCurrentPassword('');
+      setConfirmPassword('');
+      authFlowClosingRef.current = false;
+    }
+
     if (isPasswordRecovery) {
       setMode('update-password');
     } else if (user) {
-      setMode('account');
+      if (!authFlowClosingRef.current) {
+        setMode('account');
+      }
       setFullName(profile?.full_name ?? '');
       setPhone(profile?.phone ?? '');
-    } else {
+    } else if (justOpened) {
       setMode(initialMode);
       setPassword('');
     }
@@ -97,20 +128,35 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
     event.preventDefault();
     setSubmitting(true);
     setFeedback(null);
+    setShowResendVerification(false);
     const result = await signIn(email, password);
     setSubmitting(false);
     if (result.ok) {
+      authFlowClosingRef.current = true;
       setPassword('');
       setFeedback({type: 'success', text: result.message});
+      onPartnerSuccess?.(requestedTrack, {email: email.trim().toLowerCase()});
       window.setTimeout(() => onClose(), 500);
     } else {
+      setShowResendVerification(Boolean(result.needsEmailConfirmation));
       setFeedback({type: 'error', text: result.message});
     }
+  };
+
+  const handleResendVerification = async () => {
+    setSubmitting(true);
+    const result = await resendConfirmationEmail(email);
+    setSubmitting(false);
+    setFeedback({
+      type: result.ok ? 'success' : 'error',
+      text: result.message,
+    });
   };
 
   const handleGoogleAuth = async () => {
     setSubmitting(true);
     setFeedback(null);
+    setShowResendVerification(false);
     const result = await signInWithGoogle(requestedTrack);
     setSubmitting(false);
     setFeedback({
@@ -118,7 +164,9 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
       text: result.message,
     });
     if (result.ok) {
-      window.setTimeout(() => onClose(), 600);
+      authFlowClosingRef.current = true;
+      onPartnerSuccess?.(requestedTrack);
+      window.setTimeout(() => onClose(), 550);
     }
   };
 
@@ -130,12 +178,14 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
     }
     setSubmitting(true);
     setFeedback(null);
+    setShowResendVerification(false);
     const result = await signUp({
       email,
       password,
       fullName,
       phone,
       requestedTrack,
+      boutiqueName: requestedTrack === 'reseller' ? boutiqueName : undefined,
     });
     setSubmitting(false);
     setFeedback({
@@ -143,9 +193,19 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
       text: result.message,
     });
     if (result.ok && !result.requiresEmailConfirmation) {
+      authFlowClosingRef.current = true;
+      const savedBoutique = boutiqueName.trim();
+      const savedEmail = email.trim().toLowerCase();
+      const savedName = fullName.trim();
       setPassword('');
       setConfirmPassword('');
-      window.setTimeout(() => onClose(), 700);
+      setBoutiqueName('');
+      onPartnerSuccess?.(requestedTrack, {
+        boutiqueName: savedBoutique || undefined,
+        email: savedEmail,
+        fullName: savedName,
+      });
+      window.setTimeout(() => onClose(), 600);
     }
   };
 
@@ -420,6 +480,7 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
                   onClick={() => {
                     setMode('signup');
                     setFeedback(null);
+                    setShowResendVerification(false);
                   }}
                   className="text-[#6E4934] hover:text-[#522B14] cursor-pointer"
                 >
@@ -431,6 +492,7 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
                     onClick={() => {
                       setMode('reset');
                       setFeedback(null);
+                      setShowResendVerification(false);
                     }}
                     className="text-[#8C5A2B] hover:text-[#522B14] underline cursor-pointer"
                   >
@@ -438,6 +500,16 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
                   </button>
                 )}
               </div>
+              {showResendVerification && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={handleResendVerification}
+                  className="w-full min-h-[40px] px-4 py-2 text-xs font-medium border border-[#B6824B] bg-[#FDF5F2] text-[#522B14] hover:bg-[#F6E6DF] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  Resend Verification Email
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={submitting}
@@ -571,6 +643,25 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
                   className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
                 />
               </div>
+              {requestedTrack === 'reseller' &&
+                email.trim().toLowerCase() !== SUPER_ADMIN_EMAIL && (
+                  <div>
+                    <label
+                      htmlFor="auth-signup-boutique"
+                      className="block text-xs font-medium text-[#522B14] mb-1.5"
+                    >
+                      Store / Boutique Name (Optional — or add later)
+                    </label>
+                    <input
+                      id="auth-signup-boutique"
+                      type="text"
+                      value={boutiqueName}
+                      onChange={(e) => setBoutiqueName(e.target.value)}
+                      placeholder="e.g. Ananya Royal Jewels"
+                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DFC1B4] text-[#522B14] focus:outline-none focus:border-[#8C5A2B]"
+                    />
+                  </div>
+                )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label
@@ -769,6 +860,34 @@ export function AuthModal({isOpen, onClose, initialMode = 'signin'}: AuthModalPr
                     </>
                   )}
                 </div>
+                {onNavigatePortal && (
+                  <div className="pt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onNavigatePortal('reseller');
+                        onClose();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-[#B6824B] text-[#522B14] hover:bg-[#F8EAE3] transition-colors cursor-pointer"
+                    >
+                      <Store className="w-3.5 h-3.5 text-[#8C5A2B]" aria-hidden="true" />
+                      <span>Open Reseller Portal</span>
+                    </button>
+                    {user.email?.toLowerCase() === SUPER_ADMIN_EMAIL && isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onNavigatePortal('admin');
+                          onClose();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#5A3118] text-[#FFFBF9] hover:bg-[#734020] transition-colors cursor-pointer"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Open Owner Admin</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               <form onSubmit={handleSaveProfile} className="space-y-3.5">

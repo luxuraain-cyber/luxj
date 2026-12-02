@@ -5,12 +5,14 @@ import {
   getAuthMeResult,
   getGoogleOAuthStatusResult,
   getGoogleOAuthUrlResult,
+  getMyResellerStoreResult,
   localLoginResult,
   localSignUpResult,
   logoutResult,
   registerIntentResult,
   updatePasswordResult,
   updateProfileResult,
+  upsertMyResellerStoreResult,
 } from '../lib/authService.ts';
 import {requireAuth, type AuthRequest} from '../middleware/auth.ts';
 
@@ -112,6 +114,24 @@ authRouter.post('/password', requireAuth, async (req: AuthRequest, res: Response
  */
 authRouter.post('/register-intent', requireAuth, async (req: AuthRequest, res: Response) => {
   const result = await registerIntentResult(req.authUser!, req.body);
+  res.status(result.status).json(result.body);
+});
+
+/**
+ * GET /api/auth/reseller-store
+ * Returns the authenticated user's reseller profile & store record (if any).
+ */
+authRouter.get('/reseller-store', requireAuth, async (req: AuthRequest, res: Response) => {
+  const result = await getMyResellerStoreResult(req.authUser!);
+  res.status(result.status).json(result.body);
+});
+
+/**
+ * POST /api/auth/reseller-store
+ * Creates or updates the authenticated user's reseller store (always pending_approval until Admin activates).
+ */
+authRouter.post('/reseller-store', requireAuth, async (req: AuthRequest, res: Response) => {
+  const result = await upsertMyResellerStoreResult(req.authUser!, req.body);
   res.status(result.status).json(result.body);
 });
 
