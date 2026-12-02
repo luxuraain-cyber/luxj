@@ -130,10 +130,31 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
+        hmr: false,
+        ws: false,
+        watch: null,
       },
       appType: 'spa',
     });
+
+    // HMR is disabled in the preview environment; serve Vite's client helpers without opening a WebSocket.
+    app.get('/@vite/client', async (_req: Request, res: Response, next) => {
+      try {
+        const transformed = await vite.transformRequest('/@vite/client');
+        if (!transformed?.code) {
+          next();
+          return;
+        }
+        const safeCode = transformed.code.replace(
+          'transport.connect(createHMRHandler(handleMessage));',
+          '/* HMR disabled: WebSocket connection skipped */'
+        );
+        res.status(200).type('application/javascript').send(safeCode);
+      } catch {
+        next();
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');

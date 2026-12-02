@@ -8,6 +8,7 @@ import {
   Check,
   Copy,
   Globe,
+  ImageDown,
   Landmark,
   MessageCircle,
   Package,
@@ -48,6 +49,7 @@ import {
   requestNotificationPermission,
   type BrowserNotificationPermission,
 } from '../utils/notifications';
+import {shareOrDownloadResellerCard} from '../utils/shareCard';
 import {ResilientImage} from './ResilientImage';
 
 interface ResellerPortalProps {
@@ -131,6 +133,10 @@ export function ResellerPortal({
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [copiedType, setCopiedType] = useState<'link' | 'whatsapp' | 'cname' | null>(null);
   const [copiedProductId, setCopiedProductId] = useState<string | null>(null);
+  const [storyCardStatus, setStoryCardStatus] = useState<{
+    productId: string;
+    state: 'busy' | 'ready';
+  } | null>(null);
   const [sellingPriceDrafts, setSellingPriceDrafts] = useState<Record<string, string>>({});
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [calcProductId, setCalcProductId] = useState<string>('');
@@ -355,6 +361,25 @@ export function ResellerPortal({
     window.setTimeout(() => {
       setCopiedProductId((curr) => (curr === piece.id ? null : curr));
     }, 2200);
+  };
+
+  const handleShareStoryCard = async (piece: JewelryPiece, sellingPrice: number) => {
+    if (!activeReseller || !primaryDisplayUrl) return;
+    setStoryCardStatus({productId: piece.id, state: 'busy'});
+    const result = await shareOrDownloadResellerCard({
+      piece,
+      sellingPrice,
+      reseller: activeReseller,
+      storeUrl: primaryDisplayUrl,
+    });
+    if (result === 'failed') {
+      setStoryCardStatus(null);
+      return;
+    }
+    setStoryCardStatus({productId: piece.id, state: 'ready'});
+    window.setTimeout(() => {
+      setStoryCardStatus((curr) => (curr?.productId === piece.id ? null : curr));
+    }, 2400);
   };
 
   const handleSaveCustomDomain = (e: FormEvent) => {
@@ -884,6 +909,62 @@ export function ResellerPortal({
                 </p>
               </div>
             </div>
+
+            {/* Partner Milestone Tier Progress */}
+            {(() => {
+              const deliveredCount = resellerOrders.filter(
+                (o) => o.fulfillmentStatus === 'delivered'
+              ).length;
+              const currentTier =
+                deliveredCount >= 50
+                  ? 'Atelier Elite'
+                  : deliveredCount >= 25
+                    ? 'Gold Partner'
+                    : deliveredCount >= 10
+                      ? 'Silver Partner'
+                      : 'Starter Boutique';
+              const nextGoal =
+                deliveredCount >= 50 ? 50 : deliveredCount >= 25 ? 50 : deliveredCount >= 10 ? 25 : 10;
+              const nextTierName =
+                deliveredCount >= 50
+                  ? 'Atelier Elite Unlocked'
+                  : deliveredCount >= 25
+                    ? 'Atelier Elite (50 orders)'
+                    : deliveredCount >= 10
+                      ? 'Gold Partner (25 orders)'
+                      : 'Silver Partner (10 orders)';
+              const pct = Math.min(100, Math.round((deliveredCount / nextGoal) * 100));
+              return (
+                <div className="bg-[#FFFBF9] border border-[#E4C8BC] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                      <span className="font-medium text-[#522B14]">
+                        Partner Tier: {currentTier}
+                      </span>
+                      <span aria-hidden="true" className="text-[#D4A67C]">·</span>
+                      <span className="text-[#78523B] tabular-nums">
+                        {deliveredCount} delivered order{deliveredCount === 1 ? '' : 's'}
+                      </span>
+                      <span aria-hidden="true" className="text-[#D4A67C]">·</span>
+                      <span className="text-[#8C5A2B]">
+                        {deliveredCount >= 50
+                          ? 'Top-tier priority dispatch & new launch previews active'
+                          : `Next milestone: ${nextTierName}`}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 bg-[#EFE0D8] overflow-hidden">
+                      <div
+                        className="h-full bg-[#8C5A2B] transition-all duration-300"
+                        style={{width: `${pct}%`}}
+                      />
+                    </div>
+                  </div>
+                  <span className="text-xs font-medium text-[#8C5A2B] tabular-nums shrink-0">
+                    {deliveredCount}/{nextGoal} orders
+                  </span>
+                </div>
+              );
+            })()}
 
             {/* Shareable Store Link & Custom Domain Card */}
             <div className="bg-[#FFFBF9] border border-[#E4C8BC] p-5 lg:p-6 space-y-5">
@@ -1940,6 +2021,35 @@ export function ResellerPortal({
                                     <>
                                       <MessageCircle className="w-3.5 h-3.5 text-[#8C5A2B]" />
                                       <span>WhatsApp</span>
+                                    </>
+                                  )}
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={
+                                    storyCardStatus?.productId === piece.id &&
+                                    storyCardStatus.state === 'busy'
+                                  }
+                                  onClick={() => handleShareStoryCard(piece, parsedSelling)}
+                                  title="Generate & share or download a 1080×1350 WhatsApp Status / Instagram Story image card with your store name and price"
+                                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-medium border border-[#DFC1B4] bg-[#FFFBF9] text-[#522B14] hover:border-[#8C5A2B] transition-colors cursor-pointer disabled:opacity-60"
+                                >
+                                  {storyCardStatus?.productId === piece.id &&
+                                  storyCardStatus.state === 'ready' ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                                      <span>Card Ready</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <ImageDown className="w-3.5 h-3.5 text-[#8C5A2B]" />
+                                      <span>
+                                        {storyCardStatus?.productId === piece.id &&
+                                        storyCardStatus.state === 'busy'
+                                          ? 'Creating...'
+                                          : 'Story Card'}
+                                      </span>
                                     </>
                                   )}
                                 </button>

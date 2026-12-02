@@ -296,6 +296,8 @@ export interface PlatformOrder {
   ownerMarkupProfit: number;
   sellerEarnings: number;
   shippingFee: number;
+  discountAmount?: number;
+  discountLabel?: string;
   grandTotal: number;
   /** Centralized workflow: new -> accepted -> packed -> dispatched -> delivered */
   fulfillmentStatus: FulfillmentStatus;

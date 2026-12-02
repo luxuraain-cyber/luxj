@@ -350,6 +350,7 @@ export default function App() {
 
   const [selectedCategory, setSelectedCategory] = useState<JewelryCategory>('All');
   const [selectedSubcategory, setSelectedSubcategory] = useState<string>('All');
+  const [selectedTag, setSelectedTag] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<SortOption>('featured');
 
@@ -536,6 +537,16 @@ export default function App() {
     return Array.from(subSet);
   }, [selectedCategory, taxonomy.categories, storefrontPieces]);
 
+  const availableTags = useMemo(() => {
+    const tagSet = new Set<string>();
+    for (const p of storefrontPieces) {
+      for (const t of p.tags ?? []) {
+        if (t.trim()) tagSet.add(t.trim());
+      }
+    }
+    return Array.from(tagSet);
+  }, [storefrontPieces]);
+
   const filteredPieces = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     const list = storefrontPieces.filter((piece) => {
@@ -545,6 +556,9 @@ export default function App() {
       const matchesSubcategory =
         selectedSubcategory === 'All' || piece.subcategoryName === selectedSubcategory;
       if (!matchesSubcategory) return false;
+      const matchesTag =
+        selectedTag === 'All' || (piece.tags ?? []).includes(selectedTag);
+      if (!matchesTag) return false;
       if (!query) return true;
       return (
         piece.name.toLowerCase().includes(query) ||
@@ -563,7 +577,15 @@ export default function App() {
       return [...list].sort((a, b) => b.price - a.price);
     }
     return list;
-  }, [storefrontPieces, selectedCategory, selectedSubcategory, searchQuery, sortBy]);
+  }, [storefrontPieces, selectedCategory, selectedSubcategory, selectedTag, searchQuery, sortBy]);
+
+  const relatedPiecesForModal = useMemo(() => {
+    if (!activePiece) return [];
+    const others = storefrontPieces.filter((p) => p.id !== activePiece.id);
+    const crossCategory = others.filter((p) => p.category !== activePiece.category);
+    const sameCategory = others.filter((p) => p.category === activePiece.category);
+    return [...crossCategory, ...sameCategory].slice(0, 3);
+  }, [activePiece, storefrontPieces]);
 
   const updateBoutiqueUrl = (slug: string | null) => {
     setActiveBoutiqueSlug(slug);
@@ -586,6 +608,7 @@ export default function App() {
     updateBoutiqueUrl(null);
     setSelectedCategory('All');
     setSelectedSubcategory('All');
+    setSelectedTag('All');
     setSearchQuery('');
     setActiveView('storefront');
     window.scrollTo({top: 0, behavior: 'smooth'});
@@ -759,21 +782,25 @@ export default function App() {
       (settings.freeShippingThreshold <= 0 || retailSubtotal < settings.freeShippingThreshold)
         ? roundCurrency(settings.standardShippingFee)
         : 0;
-    const grandTotal = roundCurrency(retailSubtotal + shippingFee);
+    const upiPrivilegeDiscount =
+      payload.paymentMethod === 'upi_bank' && retailSubtotal >= 499 ? 30 : 0;
+    const grandTotal = roundCurrency(Math.max(0, retailSubtotal - upiPrivilegeDiscount + shippingFee));
 
     let sellerEarnings = 0;
     let ownerMarkupProfit = adminCommissionTotal;
 
     if (activeBoutique) {
+      // Reseller margin is never reduced by platform UPI privilege discounts
       sellerEarnings = roundCurrency(
         snapshots.reduce((sum, i) => {
           const calc = calculateUnitSellerMargin(i.unitRetailPrice, i.unitResellerBasePrice);
           return sum + Math.max(0, calc.sellerProfit) * i.quantity;
         }, 0)
       );
+      ownerMarkupProfit = roundCurrency(Math.max(0, adminCommissionTotal - upiPrivilegeDiscount));
     } else {
       ownerMarkupProfit = roundCurrency(
-        retailSubtotal - rawWholesaleTotal - packingTotal - deliveryTotal
+        Math.max(0, retailSubtotal - upiPrivilegeDiscount - rawWholesaleTotal - packingTotal - deliveryTotal)
       );
     }
 
@@ -799,7 +826,7 @@ export default function App() {
       giftWrap: payload.giftWrap,
       items: snapshots,
       rawWholesaleTotal,
-      adminCommissionTotal: activeBoutique ? adminCommissionTotal : ownerMarkupProfit,
+      adminCommissionTotal: activeBoutique ? ownerMarkupProfit : ownerMarkupProfit,
       packingTotal,
       deliveryTotal,
       resellerBaseTotal,
@@ -807,6 +834,8 @@ export default function App() {
       ownerMarkupProfit,
       sellerEarnings,
       shippingFee,
+      discountAmount: upiPrivilegeDiscount > 0 ? upiPrivilegeDiscount : undefined,
+      discountLabel: upiPrivilegeDiscount > 0 ? 'Instant UPI Prepaid Privilege' : undefined,
       grandTotal,
       fulfillmentStatus: 'new',
       courierName: '',
@@ -1778,6 +1807,7 @@ export default function App() {
     setActiveView('storefront');
     setSelectedCategory(category);
     setSelectedSubcategory('All');
+    setSelectedTag('All');
     setSearchQuery('');
     window.setTimeout(() => handleNavigateSection('collection'), 30);
   };
@@ -2247,6 +2277,29 @@ export default function App() {
               </div>
             )}
 
+            {availableTags.length > 0 && (
+              <div className="py-3 flex flex-wrap items-center gap-2 border-b border-[#EFE0D8] text-xs">
+                <span className="text-[#78523B] mr-1">Occasion &amp; Style:</span>
+                {(['All', ...availableTags] as string[]).map((tag) => {
+                  const active = selectedTag === tag;
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setSelectedTag(tag)}
+                      className={`px-3 py-1 border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#5A3118] text-[#FFFBF9] border-[#5A3118]'
+                          : 'bg-[#FFFBF9] text-[#6E4934] border-[#E0C2B5] hover:border-[#8C5A2B]'
+                      }`}
+                    >
+                      {tag === 'All' ? 'All Styles' : tag}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {filteredPieces.length === 0 ? (
               <div className="py-20 text-center space-y-4">
                 <p className="font-display text-2xl text-[#522B14]">
@@ -2290,6 +2343,7 @@ export default function App() {
                     onClick={() => {
                       setSelectedCategory('All');
                       setSelectedSubcategory('All');
+                      setSelectedTag('All');
                       setSearchQuery('');
                     }}
                     className="min-h-[42px] px-6 py-2 text-sm border border-[#8C5A2B] text-[#522B14] hover:bg-[#5A3118] hover:text-[#FFFBF9] hover:border-[#5A3118] transition-colors cursor-pointer"
@@ -2603,7 +2657,9 @@ export default function App() {
             piece={activePiece}
             isSaved={savedIds.includes(activePiece.id)}
             settings={settings}
+            relatedPieces={relatedPiecesForModal}
             onClose={() => setActivePiece(null)}
+            onSelectPiece={(nextPiece) => setActivePiece(nextPiece)}
             onAddToCart={handleAddToCart}
             onToggleSave={handleToggleSave}
           />

@@ -9,7 +9,9 @@ interface ProductDetailModalProps {
   piece: JewelryPiece | null;
   isSaved: boolean;
   settings?: PlatformSettings;
+  relatedPieces?: JewelryPiece[];
   onClose: () => void;
+  onSelectPiece?: (piece: JewelryPiece) => void;
   onAddToCart: (
     piece: JewelryPiece,
     finish: FinishName,
@@ -24,7 +26,9 @@ export function ProductDetailModal({
   piece,
   isSaved,
   settings,
+  relatedPieces = [],
   onClose,
+  onSelectPiece,
   onAddToCart,
   onToggleSave,
 }: ProductDetailModalProps) {
@@ -239,16 +243,9 @@ export function ProductDetailModal({
             </p>
 
             {piece.tags && piece.tags.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 text-[11px] text-[#78523B]">
-                {piece.tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="px-2.5 py-0.5 bg-[#FDF5F2] border border-[#E4C8BC] text-[#522B14]"
-                  >
-                    {tag}
-                  </span>
-                ))}
-              </div>
+              <p className="text-xs text-[#8C5A2B]">
+                {piece.tags.join(' · ')}
+              </p>
             )}
 
             {piece.variants && piece.variants.length > 0 ? (
@@ -414,11 +411,78 @@ export function ProductDetailModal({
                     : `Flat ${formatCurrency(settings?.standardShippingFee ?? 60)} Pan-India delivery · Shipped by ${BRAND_NAME} in a blush velvet box.`}
               </p>
               <p className="text-[#522B14] font-medium">
-                Prepaid only (No COD). All sales final — returns accepted only for damaged items.
+                Prepaid only (No COD). ₹30 instant off via UPI on ₹499+ · Returns only for damaged
+                items.
               </p>
             </div>
           </div>
         </div>
+
+        {/* Pairs Beautifully With — Cross-Sell Recommendations */}
+        {relatedPieces.length > 0 && (
+          <div className="px-6 lg:px-10 py-6 border-t border-[#E4C8BC] bg-[#FDF5F2]">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
+              <div>
+                <p className="font-display italic text-sm text-[#8C5A2B]">Complete the Look</p>
+                <h3 className="font-display text-2xl font-medium text-[#522B14]">
+                  Pairs Beautifully With
+                </h3>
+              </div>
+              <span className="text-xs text-[#78523B]">
+                Combine pieces to unlock free Pan-India delivery
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {relatedPieces.map((rel) => {
+                const relVariant = rel.variants?.[0];
+                const relFinish = relVariant?.finish ?? rel.finishes[0]?.name ?? 'Standard';
+                const relSize = relVariant?.size ?? rel.sizes[0] ?? 'One Size';
+                const relPrice = relVariant ? rel.price + relVariant.priceDelta : rel.price;
+                return (
+                  <div
+                    key={rel.id}
+                    className="flex items-center gap-3.5 p-3 bg-[#FFFBF9] border border-[#E4C8BC] hover:border-[#B6824B] transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSelectPiece?.(rel)}
+                      className="w-16 h-16 shrink-0 overflow-hidden bg-[#F6E2DA] border border-[#EFE0D8] cursor-pointer"
+                    >
+                      <ResilientImage
+                        src={rel.image}
+                        alt={rel.imageAlt}
+                        title={rel.name}
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[11px] text-[#8C5A2B] truncate">{rel.category}</p>
+                      <button
+                        type="button"
+                        onClick={() => onSelectPiece?.(rel)}
+                        className="font-display text-base font-medium text-[#522B14] hover:text-[#8C5A2B] truncate block text-left w-full cursor-pointer"
+                      >
+                        {rel.name}
+                      </button>
+                      <div className="mt-1 flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-[#522B14] tabular-nums">
+                          {formatCurrency(relPrice)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onAddToCart(rel, relFinish, relSize, relPrice)}
+                          className="text-[11px] font-medium text-[#8C5A2B] underline underline-offset-2 hover:text-[#522B14] cursor-pointer"
+                        >
+                          + Add
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

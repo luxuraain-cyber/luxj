@@ -44,7 +44,7 @@ export function CartDrawer({
 }: CartDrawerProps) {
   const [step, setStep] = useState<DrawerStep>('bag');
   const [giftWrap, setGiftWrap] = useState(true);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('card');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('upi_bank');
   const [customerName, setCustomerName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -90,7 +90,9 @@ export function CartDrawer({
     threshold > 0 && stdFee > 0 ? Math.max(0, roundCurrency(threshold - subtotal)) : 0;
   const freeProgressPct =
     threshold > 0 ? Math.min(100, Math.round((subtotal / threshold) * 100)) : 100;
-  const total = roundCurrency(subtotal + shipping);
+  const upiEligible = subtotal >= 499;
+  const upiDiscount = upiEligible && paymentMethod === 'upi_bank' ? 30 : 0;
+  const total = roundCurrency(Math.max(0, subtotal - upiDiscount + shipping));
 
   const handleCheckoutSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -316,6 +318,19 @@ export function CartDrawer({
                         )}
                       </span>
                     </div>
+                    {upiEligible ? (
+                      <div className="flex justify-between text-[#15803D] text-xs font-medium">
+                        <span>Instant UPI Prepaid Privilege</span>
+                        <span className="tabular-nums">−{formatCurrency(30)} at checkout</span>
+                      </div>
+                    ) : (
+                      <div className="flex justify-between text-[#8C5A2B] text-xs">
+                        <span>Instant UPI Privilege (₹499+)</span>
+                        <span className="tabular-nums">
+                          Add {formatCurrency(roundCurrency(499 - subtotal))} for −₹30
+                        </span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-base font-medium text-[#522B14] pt-2 border-t border-[#E4C8BC]">
                       <span>Total Payable</span>
                       <span className="tabular-nums">{formatCurrency(total)}</span>
@@ -463,7 +478,7 @@ export function CartDrawer({
                         : 'border-[#DFC1B4] bg-[#FFFDFC] text-[#78523B] hover:text-[#522B14]'
                     }`}
                   >
-                    Instant UPI / Bank Pay
+                    {upiEligible ? 'Instant UPI / Bank Pay (Save ₹30)' : 'Instant UPI / Bank Pay'}
                   </button>
                 </div>
 
@@ -490,6 +505,12 @@ export function CartDrawer({
             </div>
 
             <div className="p-6 border-t border-[#E4C8BC] bg-[#FDF5F2] space-y-3">
+              {upiDiscount > 0 && (
+                <div className="flex items-center justify-between text-xs text-[#15803D] font-medium">
+                  <span>UPI Prepaid Privilege Applied</span>
+                  <span className="tabular-nums">−{formatCurrency(upiDiscount)}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between text-sm">
                 <span className="text-[#78523B]">Total Paid to {BRAND_NAME}</span>
                 <span className="text-lg font-medium text-[#522B14] tabular-nums">
@@ -589,6 +610,12 @@ export function CartDrawer({
                     {receipt.shippingFee === 0 ? 'FREE' : formatCurrency(receipt.shippingFee)}
                   </span>
                 </div>
+                {(receipt.discountAmount ?? 0) > 0 && (
+                  <div className="flex justify-between text-[#15803D] font-medium">
+                    <span>{receipt.discountLabel || 'UPI Prepaid Privilege'}</span>
+                    <span>−{formatCurrency(receipt.discountAmount ?? 0)}</span>
+                  </div>
+                )}
               </div>
               <div className="pt-2 border-t border-[#E4C8BC] flex justify-between text-base font-medium text-[#522B14]">
                 <span>Total Paid</span>
