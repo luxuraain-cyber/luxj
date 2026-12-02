@@ -386,9 +386,19 @@ export function AuthProvider({children}: {children: ReactNode}) {
 
   const getAccessToken = useCallback(async (): Promise<string | null> => {
     if (supabaseClient) {
-      if (session?.access_token) return session.access_token;
       const {data} = await supabaseClient.auth.getSession();
-      return data.session?.access_token ?? null;
+      const currentSession = data.session;
+      if (!currentSession) {
+        return session?.access_token ?? null;
+      }
+      const expiresAtMs = (currentSession.expires_at ?? 0) * 1000;
+      if (expiresAtMs > 0 && expiresAtMs - Date.now() < 60_000) {
+        const refreshed = await supabaseClient.auth.refreshSession();
+        if (refreshed.data.session?.access_token) {
+          return refreshed.data.session.access_token;
+        }
+      }
+      return currentSession.access_token;
     }
     return serverToken;
   }, [serverToken, session?.access_token, supabaseClient]);

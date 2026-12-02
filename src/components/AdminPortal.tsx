@@ -156,6 +156,7 @@ interface AdminPortalProps {
   taxonomy: CatalogTaxonomy;
   onUpdateTaxonomy: (taxonomy: CatalogTaxonomy) => void;
   onResetDemoData: () => void;
+  onRefreshResellers?: () => Promise<boolean | void> | void;
 }
 
 type AdminTab = 'orders' | 'suppliers' | 'claims' | 'catalog' | 'payouts' | 'resellers';
@@ -212,12 +213,24 @@ export function AdminPortal({
   taxonomy,
   onUpdateTaxonomy,
   onResetDemoData,
+  onRefreshResellers,
 }: AdminPortalProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('orders');
+  const [isRefreshingResellers, setIsRefreshingResellers] = useState(false);
   const [orderFilter, setOrderFilter] = useState<'all' | FulfillmentStatus>('all');
   const [orderSearch, setOrderSearch] = useState('');
   const [slipOrder, setSlipOrder] = useState<PlatformOrder | null>(null);
   const [claimNoteDrafts, setClaimNoteDrafts] = useState<Record<string, string>>({});
+
+  const handleRefreshResellersClick = async () => {
+    if (!onRefreshResellers || isRefreshingResellers) return;
+    setIsRefreshingResellers(true);
+    try {
+      await onRefreshResellers();
+    } finally {
+      setIsRefreshingResellers(false);
+    }
+  };
   const [supplierUtrDrafts, setSupplierUtrDrafts] = useState<Record<string, string>>({});
   const [approvalDrafts, setApprovalDrafts] = useState<
     Record<
@@ -1298,7 +1311,12 @@ export function AdminPortal({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => {
+                setActiveTab(tab.id);
+                if (tab.id === 'resellers' && onRefreshResellers) {
+                  void handleRefreshResellersClick();
+                }
+              }}
               className={`pb-3.5 text-sm whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
                 activeTab === tab.id
                   ? 'border-[#8C5A2B] text-[#522B14] font-medium'
@@ -2804,7 +2822,23 @@ export function AdminPortal({
                     Pending Reseller Sign-Up Requests ({pendingResellers.length})
                   </h2>
                 </div>
-                <UserCheck className="w-5 h-5 text-[#8C5A2B]" aria-hidden="true" />
+                <div className="flex items-center gap-3">
+                  {onRefreshResellers && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRefreshResellersClick()}
+                      disabled={isRefreshingResellers}
+                      className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 text-xs font-medium border border-[#D4B09F] bg-[#FDF5F2] text-[#522B14] hover:border-[#8C5A2B] transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 text-[#8C5A2B] ${isRefreshingResellers ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>{isRefreshingResellers ? 'Checking...' : 'Refresh Sign-Ups'}</span>
+                    </button>
+                  )}
+                  <UserCheck className="w-5 h-5 text-[#8C5A2B]" aria-hidden="true" />
+                </div>
               </div>
 
               {pendingResellers.length === 0 ? (
